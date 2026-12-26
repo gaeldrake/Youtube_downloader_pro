@@ -31,7 +31,7 @@ class Settings:
             "sub_langs":      ["en"],
             "embed_subs":     False,
             "convert_subs_srt": True,
-            "theme":          "midnight",
+            "theme":          "obsidian",
             "playlist_max":   0,
             "playlist_start": 1,
             "prefer_playlist_folder": True,

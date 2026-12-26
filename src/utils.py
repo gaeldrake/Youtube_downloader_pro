@@ -21,6 +21,8 @@ _YT_PATTERNS = [
     r'^(https?://)?(www\.)?youtu\.be/[\w-]{11}(?=[&#/?]|$)',
     r'^(https?://)?(m\.)?youtube\.com/watch\?.*v=[\w-]{11}(?=[&#/?]|$)',
     r'^(https?://)?(www\.)?youtube\.com/live/[\w-]{11}(?=[&#/?]|$)',
+    r'^(https?://)?(www\.)?youtube\.com/embed/[\w-]{11}(?=[&#/?]|$)',
+    r'^(https?://)?(www\.)?youtube-nocookie\.com/embed/[\w-]{11}(?=[&#/?]|$)',
     r'^(https?://)?(www\.)?youtube\.com/playlist\?list=[\w-]+(?=[&#]|$)',
     r'^(https?://)?(www\.)?youtube\.com/@[\w.-]+(/.*)?$',
     r'^(https?://)?(www\.)?youtube\.com/channel/[\w-]+',

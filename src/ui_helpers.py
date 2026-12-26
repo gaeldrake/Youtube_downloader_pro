@@ -1,4 +1,5 @@
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QFrame, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
 from .themes import T
@@ -43,6 +44,46 @@ def scroll_area(widget, parent=None):
     sa.setFrameShape(QFrame.Shape.NoFrame)
     sa.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     return sa
+
+
+class CircularProgress(QWidget):
+    """Small circular progress indicator used by queue cards."""
+
+    def __init__(self, size: int = 42, thickness: int = 4, parent=None):
+        super().__init__(parent)
+        self._thickness = thickness
+        self._progress = 0.0
+        self._color = T("accent")
+        self.setFixedSize(size, size)
+
+    def set_progress(self, value):
+        self._progress = max(0.0, min(100.0, float(value or 0)))
+        self.update()
+
+    def set_color(self, color: str):
+        self._color = color
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(3, 3, max(1, self.width() - 6), max(1, self.height() - 6))
+        background = QPen(QColor(T("bg4")), self._thickness)
+        background.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(background)
+        painter.drawArc(rect, 0, 360 * 16)
+        progress = QPen(QColor(self._color), self._thickness)
+        progress.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(progress)
+        painter.drawArc(rect, 90 * 16, -int(self._progress * 360 * 16 / 100))
+        font = QFont(painter.font())
+        font.setBold(True)
+        font.setPointSize(max(7, self.height() // 7))
+        painter.setFont(font)
+        painter.setPen(QColor(T("text0")))
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, f"{int(self._progress)}%")
+        painter.end()
+
 
 def empty_state(icon: str, title: str, subtitle: str = "", parent=None) -> QWidget:
     container = QWidget(parent)

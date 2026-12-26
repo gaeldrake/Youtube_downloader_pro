@@ -58,6 +58,16 @@ def main():
     app.setOrganizationName("YTDLPro")
     setup_logging()
     sys.excepthook = _excepthook
+
+    if "--health-check" in sys.argv:
+        # Optional standalone startup checker.  A successful launch continues
+        # through the normal dependency, single-instance and MainWindow setup.
+        from src.startup_check import HealthCheckDialog
+        checker = HealthCheckDialog(auto_launch=True)
+        checker.exec()
+        if not checker.launch_requested:
+            return
+
     _ensure_ytdlp()
 
     # Import the UI only after Qt and the application metadata are initialized.
