@@ -1,10 +1,16 @@
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QFrame, QLineEdit, QMessageBox
-from PySide6.QtCore import Qt
+import uuid
 
-from ..ui_helpers import make_label, make_btn, scroll_area, empty_state, sep
-from ..settings_history import history
-from ..utils import fmt_bytes
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QComboBox, QFrame, QHBoxLayout, QLineEdit, QMessageBox, QVBoxLayout, QWidget,
+)
+
+from ..download_manager import DLItem, download_manager
+from ..settings_history import build_config, history, settings
 from ..themes import T
+from ..ui_helpers import empty_state, make_btn, make_label, scroll_area
+from ..utils import fmt_bytes, validate_url
+
 
 class HistoryPage(QWidget):
     def __init__(self, parent=None):
@@ -13,8 +19,7 @@ class HistoryPage(QWidget):
 
     def _build(self):
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(30, 25, 30, 20)
-        layout.setSpacing(16)
+        layout.setContentsMargins(30, 25, 30, 20); layout.setSpacing(16)
 
         hdr = QHBoxLayout()
         hdr.addWidget(make_label("Download History", "page_title"))
@@ -22,18 +27,27 @@ class HistoryPage(QWidget):
         self.total_lbl = make_label("", color=T("text2"))
         hdr.addWidget(self.total_lbl)
         clear_btn = make_btn("Clear All", "btn_danger", callback=self._clear)
-        clear_btn.setFixedHeight(36)
-        hdr.addWidget(clear_btn)
+        clear_btn.setFixedHeight(36); hdr.addWidget(clear_btn)
         layout.addLayout(hdr)
 
-        self.search = QLineEdit()
-        self.search.setPlaceholderText("Search history… (title or URL)")
-        self.search.setFixedHeight(40)
-        self.search.textChanged.connect(self.refresh)
-        layout.addWidget(self.search)
+        filt_row = QHBoxLayout()
+        self.search = QLineEdit(); self.search.setPlaceholderText("Search history… (title or URL)")
+        self.search.setFixedHeight(40); self.search.textChanged.connect(self.refresh)
+        filt_row.addWidget(self.search, stretch=2)
+
+        self.type_filter = QComboBox()
+        self.type_filter.addItems(["All Types", "Video", "Audio"])
+        self.type_filter.currentIndexChanged.connect(self.refresh)
+        filt_row.addWidget(self.type_filter)
+
+        self.status_filter = QComboBox()
+        self.status_filter.addItems(["All Status", "Completed", "Failed"])
+        self.status_filter.currentIndexChanged.connect(self.refresh)
+        filt_row.addWidget(self.status_filter)
+        layout.addLayout(filt_row)
 
         self.list_container = QWidget()
-        self.list_layout = QVBoxLayout(self.list_container)
+        self.list_layout    = QVBoxLayout(self.list_container)
         self.list_layout.setSpacing(5)
         self.list_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         layout.addWidget(scroll_area(self.list_container))
@@ -42,14 +56,21 @@ class HistoryPage(QWidget):
     def refresh(self):
         while self.list_layout.count():
             item = self.list_layout.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+            if item.widget(): item.widget().deleteLater()
 
         entries = history.get_all()
-        q = self.search.text().lower()
+        q       = self.search.text().lower()
         if q:
             entries = [e for e in entries
-                       if q in e.get("title", "").lower() or q in e.get("url", "").lower()]
+                       if q in e.get("title","").lower() or q in e.get("url","").lower()]
+
+        type_f = self.type_filter.currentText()
+        if type_f != "All Types":
+            entries = [e for e in entries if e.get("type","").lower() == type_f.lower()]
+
+        status_f = self.status_filter.currentText()
+        if status_f != "All Status":
+            entries = [e for e in entries if e.get("status","").lower() == status_f.lower()]
 
         self.total_lbl.setText(f"{len(entries)} entries")
         if not entries:
@@ -62,12 +83,10 @@ class HistoryPage(QWidget):
             self.list_layout.addWidget(self._make_row(entry))
 
     def _make_row(self, entry: dict) -> QFrame:
-        card = QFrame()
-        card.setObjectName("card")
-        row = QHBoxLayout(card)
-        row.setContentsMargins(14, 10, 14, 10)
+        card = QFrame(); card.setObjectName("card")
+        row  = QHBoxLayout(card); row.setContentsMargins(14, 10, 14, 10)
 
-        ok = entry.get("status") == "completed"
+        ok  = entry.get("status") == "completed"
         dot = QFrame()
         dot.setStyleSheet(f"""
             background: {T('success') if ok else T('error')};
@@ -76,9 +95,8 @@ class HistoryPage(QWidget):
         """)
         row.addWidget(dot)
 
-        info = QVBoxLayout()
-        info.setSpacing(2)
-        title = entry.get("title", "Unknown")[:65]
+        info = QVBoxLayout(); info.setSpacing(2)
+        title = entry.get("title","Unknown")[:65]
         info.addWidget(make_label(title, bold=True))
         meta = f"{entry.get('type','').upper()}  ·  {entry.get('quality','')}  ·  {entry.get('format','').upper()}"
         if entry.get("filesize"):
@@ -88,17 +106,38 @@ class HistoryPage(QWidget):
         if not ok and entry.get("error"):
             meta += f"  ·  {entry.get('error','')[:60]}"
         info.addWidget(make_label(meta, color=T("text2" if ok else "error")))
-        row.addLayout(info)
-        row.addStretch()
+        row.addLayout(info); row.addStretch()
 
-        ts = entry.get("timestamp", "")[:16].replace("T", "  ")
+        ts = entry.get("timestamp","")[:16].replace("T","  ")
         row.addWidget(make_label(ts, color=T("text3")))
+
+        redl_btn = make_btn("⟳ Redownload", "btn_secondary",
+                            callback=lambda _, e=entry: self._redownload(e))
+        redl_btn.setFixedHeight(30)
+        row.addWidget(redl_btn)
         return card
+
+    def _redownload(self, entry: dict):
+        url = entry.get("url", "")
+        if not url or not validate_url(url):
+            QMessageBox.warning(self, "Cannot Redownload", "Original URL is missing or invalid.")
+            return
+        cfg = build_config(
+            entry.get("type", "video") or "video",
+            quality=entry.get("quality") or None,
+            fmt=entry.get("format") or None,
+        )
+        dl_item = DLItem(
+            id=str(uuid.uuid4()), url=url, title=entry.get("title", "Unknown"),
+            config=cfg, save_path=settings.get("download_path"),
+            is_playlist=entry.get("is_playlist", False),
+        )
+        download_manager.enqueue(dl_item)
+        QMessageBox.information(self, "Queued", "Added back to the download queue.")
 
     def _clear(self):
         if QMessageBox.question(
                 self, "Clear History", "Delete all download history?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
         ) == QMessageBox.StandardButton.Yes:
-            history.clear()
-            self.refresh()
+            history.clear(); self.refresh()

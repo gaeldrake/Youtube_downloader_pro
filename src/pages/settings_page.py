@@ -1,13 +1,27 @@
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QFrame, QLineEdit, QComboBox, QCheckBox, QScrollArea, QFileDialog, QMessageBox
-from PySide6.QtCore import Qt
+import subprocess
+import sys
+import threading
 from pathlib import Path
 from typing import Callable
 
-from ..ui_helpers import make_label, make_btn
-from ..settings_history import settings
+import yt_dlp
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import (
+    QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout,
+    QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QScrollArea,
+    QVBoxLayout, QWidget,
+)
+
+from ..app_utils import check_deno, check_ffmpeg, set_start_with_windows
 from ..download_manager import download_manager
-from ..utils import get_download_dir, VIDEO_QUALITIES, AUDIO_QUALITIES, VIDEO_FORMATS, AUDIO_FORMATS
+from ..settings_history import settings
 from ..themes import THEMES, T
+from ..ui_helpers import make_btn, make_label, pill
+from ..utils import (
+    AUDIO_FORMATS, AUDIO_QUALITIES, COMMON_SUBTITLE_LANGS, VIDEO_FORMATS,
+    VIDEO_QUALITIES, get_download_dir,
+)
+
 
 class SettingsPage(QWidget):
     def __init__(self, on_theme_change: Callable = None, parent=None):
@@ -17,41 +31,32 @@ class SettingsPage(QWidget):
 
     def _build(self):
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(30, 25, 30, 20)
-        outer.setSpacing(0)
+        outer.setContentsMargins(30, 25, 30, 20); outer.setSpacing(0)
         outer.addWidget(make_label("Settings", "page_title"))
         outer.addSpacing(20)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
+        scroll = QScrollArea(); scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         container = QWidget()
-        layout = QVBoxLayout(container)
-        layout.setSpacing(20)
-        layout.setContentsMargins(0, 0, 16, 20)
-        scroll.setWidget(container)
-        outer.addWidget(scroll)
+        layout    = QVBoxLayout(container)
+        layout.setSpacing(20); layout.setContentsMargins(0, 0, 16, 20)
+        scroll.setWidget(container); outer.addWidget(scroll)
 
         # Download path
         layout.addWidget(make_label("DOWNLOAD LOCATION", "section_label"))
-        path_card = QFrame()
-        path_card.setObjectName("card")
-        pl = QHBoxLayout(path_card)
-        pl.setContentsMargins(16, 12, 16, 12)
+        path_card = QFrame(); path_card.setObjectName("card")
+        pl = QHBoxLayout(path_card); pl.setContentsMargins(16, 12, 16, 12)
         self.path_lbl = make_label(settings.get("download_path"), color=T("text1"))
         self.path_lbl.setWordWrap(True)
         pl.addWidget(self.path_lbl)
         browse_btn = make_btn("Browse…", "btn_secondary", callback=self._browse)
-        browse_btn.setFixedWidth(90)
-        pl.addWidget(browse_btn)
+        browse_btn.setFixedWidth(90); pl.addWidget(browse_btn)
         layout.addWidget(path_card)
 
         # Theme
         layout.addWidget(make_label("THEME", "section_label"))
-        theme_card = QFrame()
-        theme_card.setObjectName("card")
-        tl = QHBoxLayout(theme_card)
-        tl.setContentsMargins(16, 12, 16, 12)
+        theme_card = QFrame(); theme_card.setObjectName("card")
+        tl = QHBoxLayout(theme_card); tl.setContentsMargins(16, 12, 16, 12)
         tl.addWidget(make_label("Color Theme:"))
         self.theme_combo = QComboBox()
         for key, t in THEMES.items():
@@ -59,126 +64,224 @@ class SettingsPage(QWidget):
         cur = settings.get("theme", "midnight")
         idx = list(THEMES.keys()).index(cur) if cur in THEMES else 0
         self.theme_combo.setCurrentIndex(idx)
-        tl.addWidget(self.theme_combo)
-        tl.addStretch()
+        tl.addWidget(self.theme_combo); tl.addStretch()
         layout.addWidget(theme_card)
 
         # Video
         layout.addWidget(make_label("VIDEO DEFAULTS", "section_label"))
-        vid_card = QFrame()
-        vid_card.setObjectName("card")
-        vl = QHBoxLayout(vid_card)
-        vl.setContentsMargins(16, 12, 16, 12)
-        vl.setSpacing(16)
+        vid_card = QFrame(); vid_card.setObjectName("card")
+        vl = QHBoxLayout(vid_card); vl.setContentsMargins(16, 12, 16, 12); vl.setSpacing(16)
         vl.addWidget(make_label("Quality:"))
-        self.vq_combo = QComboBox()
-        self.vq_combo.addItems(VIDEO_QUALITIES)
-        self.vq_combo.setCurrentText(settings.get("video_quality"))
-        vl.addWidget(self.vq_combo)
+        self.vq_combo = QComboBox(); self.vq_combo.addItems(VIDEO_QUALITIES)
+        self.vq_combo.setCurrentText(settings.get("video_quality")); vl.addWidget(self.vq_combo)
         vl.addWidget(make_label("Format:"))
-        self.vf_combo = QComboBox()
-        self.vf_combo.addItems(VIDEO_FORMATS)
-        self.vf_combo.setCurrentText(settings.get("video_format"))
-        vl.addWidget(self.vf_combo)
-        vl.addStretch()
-        layout.addWidget(vid_card)
+        self.vf_combo = QComboBox(); self.vf_combo.addItems(VIDEO_FORMATS)
+        self.vf_combo.setCurrentText(settings.get("video_format")); vl.addWidget(self.vf_combo)
+        vl.addStretch(); layout.addWidget(vid_card)
 
         # Audio
         layout.addWidget(make_label("AUDIO DEFAULTS", "section_label"))
-        aud_card = QFrame()
-        aud_card.setObjectName("card")
-        al = QHBoxLayout(aud_card)
-        al.setContentsMargins(16, 12, 16, 12)
-        al.setSpacing(16)
+        aud_card = QFrame(); aud_card.setObjectName("card")
+        al_outer = QVBoxLayout(aud_card); al_outer.setContentsMargins(16, 12, 16, 12); al_outer.setSpacing(10)
+        al = QHBoxLayout()
         al.addWidget(make_label("Quality:"))
-        self.aq_combo = QComboBox()
-        self.aq_combo.addItems(AUDIO_QUALITIES)
-        self.aq_combo.setCurrentText(settings.get("audio_quality"))
-        al.addWidget(self.aq_combo)
+        self.aq_combo = QComboBox(); self.aq_combo.addItems(AUDIO_QUALITIES)
+        self.aq_combo.setCurrentText(settings.get("audio_quality")); al.addWidget(self.aq_combo)
         al.addWidget(make_label("Format:"))
-        self.af_combo = QComboBox()
-        self.af_combo.addItems(AUDIO_FORMATS)
-        self.af_combo.setCurrentText(settings.get("audio_format"))
-        al.addWidget(self.af_combo)
-        al.addStretch()
+        self.af_combo = QComboBox(); self.af_combo.addItems(AUDIO_FORMATS)
+        self.af_combo.setCurrentText(settings.get("audio_format")); al.addWidget(self.af_combo)
+        al.addStretch(); al_outer.addLayout(al)
+
+        lang_row = QHBoxLayout()
+        lang_row.addWidget(make_label("Preferred audio language priority:"))
+        self.audio_lang_edit = QLineEdit(settings.get("preferred_audio_lang", "fr,en,original"))
+        self.audio_lang_edit.setPlaceholderText("fr,en,original")
+        lang_row.addWidget(self.audio_lang_edit)
+        al_outer.addLayout(lang_row)
+        hint = make_label(
+            "Comma-separated codes (e.g. fr, en). 'original' falls back to the default track. "
+            "Matches fr-FR, fr-CA, etc.", color=T("text3"))
+        hint.setWordWrap(True)
+        al_outer.addWidget(hint)
         layout.addWidget(aud_card)
 
         # Subtitles
         layout.addWidget(make_label("SUBTITLES", "section_label"))
-        sub_card = QFrame()
-        sub_card.setObjectName("card")
-        sl = QHBoxLayout(sub_card)
-        sl.setContentsMargins(16, 12, 16, 12)
-        sl.setSpacing(16)
+        sub_card = QFrame(); sub_card.setObjectName("card")
+        sl = QVBoxLayout(sub_card); sl.setContentsMargins(16, 12, 16, 12); sl.setSpacing(8)
         self.subs_cb = QCheckBox("Download Subtitles")
         self.subs_cb.setChecked(settings.get("write_subs"))
         sl.addWidget(self.subs_cb)
-        sl.addWidget(make_label("Language Code:"))
-        self.sub_lang_edit = QLineEdit(settings.get("sub_lang"))
-        self.sub_lang_edit.setFixedWidth(60)
-        sl.addWidget(self.sub_lang_edit)
-        sl.addStretch()
+
+        sl.addWidget(make_label("Languages (select one or more):", color=T("text2")))
+        self.sub_lang_list = QListWidget()
+        self.sub_lang_list.setFixedHeight(120)
+        self.sub_lang_list.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        current_langs = set(settings.get("sub_langs", ["en"]))
+        for code, label in COMMON_SUBTITLE_LANGS:
+            it = QListWidgetItem(f"{label} ({code})")
+            it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            it.setCheckState(Qt.CheckState.Checked if code in current_langs else Qt.CheckState.Unchecked)
+            it.setData(Qt.ItemDataRole.UserRole, code)
+            self.sub_lang_list.addItem(it)
+        sl.addWidget(self.sub_lang_list)
+
+        sub_opts_row = QHBoxLayout()
+        self.embed_subs_cb = QCheckBox("Embed as soft subtitle track")
+        self.embed_subs_cb.setChecked(settings.get("embed_subs"))
+        self.srt_cb = QCheckBox("Convert to SRT")
+        self.srt_cb.setChecked(settings.get("convert_subs_srt"))
+        sub_opts_row.addWidget(self.embed_subs_cb)
+        sub_opts_row.addWidget(self.srt_cb)
+        sub_opts_row.addStretch()
+        sl.addLayout(sub_opts_row)
         layout.addWidget(sub_card)
 
         # Advanced
         layout.addWidget(make_label("ADVANCED", "section_label"))
-        adv_card = QFrame()
-        adv_card.setObjectName("card")
-        av = QVBoxLayout(adv_card)
-        av.setContentsMargins(16, 12, 16, 12)
-        av.setSpacing(10)
+        adv_card = QFrame(); adv_card.setObjectName("card")
+        av = QVBoxLayout(adv_card); av.setContentsMargins(16, 12, 16, 12); av.setSpacing(10)
         conc_row = QHBoxLayout()
         conc_row.addWidget(make_label("Concurrent Downloads:"))
-        self.conc_combo = QComboBox()
-        self.conc_combo.addItems(["1","2","3","4","5","6"])
+        self.conc_combo = QComboBox(); self.conc_combo.addItems(["1","2","3","4","5","6"])
         self.conc_combo.setCurrentText(str(settings.get("max_concurrent")))
-        conc_row.addWidget(self.conc_combo)
-        conc_row.addStretch()
-        av.addLayout(conc_row)
+        conc_row.addWidget(self.conc_combo); conc_row.addStretch(); av.addLayout(conc_row)
 
-        self.autopaste_cb = QCheckBox("Auto-detect clipboard URLs")
+        self.autopaste_cb     = QCheckBox("Auto-detect clipboard URLs")
         self.autopaste_cb.setChecked(settings.get("auto_paste"))
-        self.sponsorblock_cb = QCheckBox("Remove sponsor segments (SponsorBlock)")
+        self.sponsorblock_cb  = QCheckBox("Remove sponsor segments (SponsorBlock) — slower, re-encodes")
         self.sponsorblock_cb.setChecked(settings.get("sponsorblock"))
-        self.embed_thumb_cb = QCheckBox("Embed thumbnail in file (requires FFmpeg)")
+        self.embed_thumb_cb   = QCheckBox("Embed thumbnail in file (requires FFmpeg)")
         self.embed_thumb_cb.setChecked(settings.get("embed_thumbnail"))
         self.playlist_folder_cb = QCheckBox("Save playlist videos in a subfolder")
         self.playlist_folder_cb.setChecked(settings.get("prefer_playlist_folder"))
+        self.archive_cb = QCheckBox("Skip already-downloaded videos (archive)")
+        self.archive_cb.setChecked(settings.get("use_download_archive"))
+        self.chapters_cb = QCheckBox("Embed chapters")
+        self.chapters_cb.setChecked(settings.get("embed_chapters"))
+        self.description_cb = QCheckBox("Save video description (.description file)")
+        self.description_cb.setChecked(settings.get("write_description"))
+        self.open_folder_cb = QCheckBox("Open containing folder automatically after download")
+        self.open_folder_cb.setChecked(settings.get("open_folder_after"))
+        self.notify_cb = QCheckBox("Show a notification when a download finishes")
+        self.notify_cb.setChecked(settings.get("notify_on_complete"))
 
-        for cb in [self.autopaste_cb, self.sponsorblock_cb,
-                   self.embed_thumb_cb, self.playlist_folder_cb]:
+        for cb in [self.autopaste_cb, self.sponsorblock_cb, self.embed_thumb_cb,
+                   self.playlist_folder_cb, self.archive_cb, self.chapters_cb,
+                   self.description_cb, self.open_folder_cb, self.notify_cb]:
             av.addWidget(cb)
+
+        if sys.platform == "win32":
+            self.startup_cb = QCheckBox("Start automatically with Windows (minimized to tray)")
+            self.startup_cb.setChecked(settings.get("start_with_windows"))
+            av.addWidget(self.startup_cb)
+        else:
+            self.startup_cb = None
+
+        cook_row = QHBoxLayout()
+        cook_row.addWidget(make_label("Use cookies from browser:"))
+        self.cookies_combo = QComboBox()
+        self.cookies_combo.addItems(["None", "chrome", "firefox", "edge", "brave", "opera", "safari"])
+        cur_cb = settings.get("cookies_browser", "")
+        self.cookies_combo.setCurrentText(cur_cb if cur_cb else "None")
+        cook_row.addWidget(self.cookies_combo)
+        cook_row.addWidget(make_label("(needed for age-restricted/members-only videos)", color=T("text3")))
+        cook_row.addStretch()
+        av.addLayout(cook_row)
+
+        net_row = QHBoxLayout()
+        net_row.addWidget(make_label("Rate limit (KB/s, 0 = unlimited):"))
+        self.rate_limit_edit = QLineEdit(str(settings.get("rate_limit_kbps", 0)))
+        self.rate_limit_edit.setFixedWidth(80)
+        net_row.addWidget(self.rate_limit_edit)
+        net_row.addWidget(make_label("Proxy URL:"))
+        self.proxy_edit = QLineEdit(settings.get("proxy_url", ""))
+        self.proxy_edit.setPlaceholderText("socks5://127.0.0.1:1080")
+        net_row.addWidget(self.proxy_edit)
+        av.addLayout(net_row)
+
+        sched_row = QHBoxLayout()
+        sched_row.addWidget(make_label("Scheduled start time (HH:MM, empty = immediate):"))
+        self.sched_edit = QLineEdit(settings.get("scheduled_start", ""))
+        self.sched_edit.setPlaceholderText("23:30")
+        self.sched_edit.setFixedWidth(80)
+        sched_row.addWidget(self.sched_edit)
+        sched_row.addStretch()
+        av.addLayout(sched_row)
+
+        tmpl_row = QHBoxLayout()
+        tmpl_row.addWidget(make_label("Custom filename template (empty = default):"))
+        self.tmpl_edit = QLineEdit(settings.get("custom_filename_template", ""))
+        self.tmpl_edit.setPlaceholderText("%(uploader)s/%(title)s.%(ext)s")
+        tmpl_row.addWidget(self.tmpl_edit)
+        av.addLayout(tmpl_row)
+
+        update_row = QHBoxLayout()
+        self._update_btn = make_btn("Update yt-dlp", "btn_secondary", callback=self._update_yt_dlp)
+        self._update_btn.setFixedHeight(34)
+        update_row.addWidget(self._update_btn)
+        ver = getattr(yt_dlp, "version", None)
+        ver_str = getattr(ver, "__version__", "unknown") if ver else "unknown"
+        self._ytdlp_version_lbl = make_label(f"Current: yt-dlp {ver_str}", color=T("text3"))
+        update_row.addWidget(self._ytdlp_version_lbl)
+        update_row.addStretch()
+        av.addLayout(update_row)
+
+        dep_row = QHBoxLayout()
+        ffmpeg_ok = check_ffmpeg()
+        deno_ok   = check_deno()
+        dep_row.addWidget(pill("FFmpeg ✓" if ffmpeg_ok else "FFmpeg ✕",
+                               "success" if ffmpeg_ok else "error"))
+        dep_row.addWidget(pill("Deno ✓" if deno_ok else "Deno ✕",
+                               "success" if deno_ok else "warning"))
+        dep_row.addStretch()
+        av.addLayout(dep_row)
+
         layout.addWidget(adv_card)
 
         # Playlist
         layout.addWidget(make_label("PLAYLIST OPTIONS", "section_label"))
-        pl_card = QFrame()
-        pl_card.setObjectName("card")
-        pll = QHBoxLayout(pl_card)
-        pll.setContentsMargins(16, 12, 16, 12)
-        pll.setSpacing(16)
+        pl_card = QFrame(); pl_card.setObjectName("card")
+        pll = QHBoxLayout(pl_card); pll.setContentsMargins(16, 12, 16, 12); pll.setSpacing(16)
         pll.addWidget(make_label("Start at index:"))
-        self.pl_start = QLineEdit(str(settings.get("playlist_start")))
-        self.pl_start.setFixedWidth(60)
+        self.pl_start = QLineEdit(str(settings.get("playlist_start"))); self.pl_start.setFixedWidth(60)
         pll.addWidget(self.pl_start)
         pll.addWidget(make_label("Max items (0 = all):"))
-        self.pl_max = QLineEdit(str(settings.get("playlist_max")))
-        self.pl_max.setFixedWidth(60)
-        pll.addWidget(self.pl_max)
-        pll.addStretch()
+        self.pl_max = QLineEdit(str(settings.get("playlist_max"))); self.pl_max.setFixedWidth(60)
+        pll.addWidget(self.pl_max); pll.addStretch()
         layout.addWidget(pl_card)
 
         save_btn = make_btn("Save Settings", "btn_primary", callback=self._save)
-        save_btn.setFixedHeight(44)
-        save_btn.setFixedWidth(160)
-        layout.addWidget(save_btn)
-        layout.addStretch()
+        save_btn.setFixedHeight(44); save_btn.setFixedWidth(160)
+        layout.addWidget(save_btn); layout.addStretch()
 
     def _browse(self):
         path = QFileDialog.getExistingDirectory(self, "Select Download Folder",
                                                 self.path_lbl.text())
         if path:
             self.path_lbl.setText(path)
+
+    def _update_yt_dlp(self):
+        self._update_btn.setEnabled(False)
+        self._update_btn.setText("Updating…")
+
+        def worker():
+            try:
+                subprocess.check_call([sys.executable, "-m", "pip", "install", "-U", "yt-dlp[default]"])
+                ok, msg = True, "yt-dlp updated successfully. Please restart the app."
+            except Exception as e:
+                ok, msg = False, str(e)
+            QTimer.singleShot(0, lambda: self._on_update_done(ok, msg))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_update_done(self, ok: bool, msg: str):
+        self._update_btn.setEnabled(True)
+        self._update_btn.setText("Update yt-dlp")
+        if ok:
+            QMessageBox.information(self, "Update", msg)
+        else:
+            QMessageBox.warning(self, "Update failed", msg)
 
     def _save(self):
         dl_path = self.path_lbl.text().strip()
@@ -193,17 +296,43 @@ class SettingsPage(QWidget):
             dl_path = get_download_dir()
             self.path_lbl.setText(dl_path)
 
-        settings.set("download_path", dl_path)
-        settings.set("video_quality", self.vq_combo.currentText())
-        settings.set("video_format", self.vf_combo.currentText())
-        settings.set("audio_quality", self.aq_combo.currentText())
-        settings.set("audio_format", self.af_combo.currentText())
-        settings.set("auto_paste", self.autopaste_cb.isChecked())
-        settings.set("sponsorblock", self.sponsorblock_cb.isChecked())
+        settings.set("download_path",  dl_path)
+        settings.set("video_quality",  self.vq_combo.currentText())
+        settings.set("video_format",   self.vf_combo.currentText())
+        settings.set("audio_quality",  self.aq_combo.currentText())
+        settings.set("audio_format",   self.af_combo.currentText())
+        settings.set("preferred_audio_lang", self.audio_lang_edit.text().strip() or "original")
+        settings.set("auto_paste",     self.autopaste_cb.isChecked())
+        settings.set("sponsorblock",   self.sponsorblock_cb.isChecked())
         settings.set("embed_thumbnail", self.embed_thumb_cb.isChecked())
         settings.set("prefer_playlist_folder", self.playlist_folder_cb.isChecked())
-        settings.set("write_subs", self.subs_cb.isChecked())
-        settings.set("sub_lang", (self.sub_lang_edit.text().strip() or "en"))
+        settings.set("use_download_archive", self.archive_cb.isChecked())
+        settings.set("embed_chapters", self.chapters_cb.isChecked())
+        settings.set("write_description", self.description_cb.isChecked())
+        settings.set("open_folder_after", self.open_folder_cb.isChecked())
+        settings.set("notify_on_complete", self.notify_cb.isChecked())
+        settings.set("write_subs",     self.subs_cb.isChecked())
+        settings.set("embed_subs",     self.embed_subs_cb.isChecked())
+        settings.set("convert_subs_srt", self.srt_cb.isChecked())
+
+        selected_langs = []
+        for i in range(self.sub_lang_list.count()):
+            it = self.sub_lang_list.item(i)
+            if it.checkState() == Qt.CheckState.Checked:
+                selected_langs.append(it.data(Qt.ItemDataRole.UserRole))
+        settings.set("sub_langs", selected_langs or ["en"])
+
+        cb = self.cookies_combo.currentText()
+        settings.set("cookies_browser", "" if cb == "None" else cb)
+
+        settings.set("proxy_url", self.proxy_edit.text().strip())
+        settings.set("scheduled_start", self.sched_edit.text().strip())
+        settings.set("custom_filename_template", self.tmpl_edit.text().strip())
+
+        if self.startup_cb is not None:
+            enable = self.startup_cb.isChecked()
+            settings.set("start_with_windows", enable)
+            set_start_with_windows(enable)
 
         def _int_field(widget, default: int, min_val: int = 0) -> int:
             try:
@@ -212,9 +341,10 @@ class SettingsPage(QWidget):
             except (ValueError, AttributeError):
                 return default
 
-        settings.set("max_concurrent", _int_field(self.conc_combo, 3, 1))
-        settings.set("playlist_start", _int_field(self.pl_start, 1, 1))
-        settings.set("playlist_max", _int_field(self.pl_max, 0, 0))
+        settings.set("max_concurrent",   _int_field(self.conc_combo, 3, 1))
+        settings.set("playlist_start",   _int_field(self.pl_start, 1, 1))
+        settings.set("playlist_max",     _int_field(self.pl_max,   0, 0))
+        settings.set("rate_limit_kbps",  _int_field(self.rate_limit_edit, 0, 0))
 
         new_theme = self.theme_combo.currentData()
         if new_theme != settings.get("theme"):

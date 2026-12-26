@@ -1,15 +1,19 @@
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QFrame, QLineEdit, QTextEdit
+from typing import Optional
+
 from PySide6.QtCore import Qt, QTimer
-from ..ui_helpers import make_label, make_btn, pill, empty_state
-from ..utils import validate_url
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLineEdit, QTextEdit, QVBoxLayout, QWidget
+
 from ..link_queue import link_queue
-from ..settings_history import history, settings
+from ..settings_history import history
 from ..themes import T
+from ..ui_helpers import make_btn, make_label, pill
+from ..utils import validate_url
+
 
 class StartPage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._url_entry = None
+        self._url_entry: Optional[QLineEdit] = None
         self._build()
 
     def _build(self):
@@ -31,7 +35,8 @@ class StartPage(QWidget):
 
         sub = make_label(
             "Supports single videos, Shorts, Live streams, and full Playlists.\n"
-            "Paste a URL and hit Enter — or use auto-clipboard detection.",
+            "Paste a URL and hit Enter, drag-and-drop links on this window, "
+            "or use auto-clipboard detection.",
             color=T("text2"))
         sub.setAlignment(Qt.AlignmentFlag.AlignCenter); sub.setWordWrap(True)
         c_layout.addWidget(sub)

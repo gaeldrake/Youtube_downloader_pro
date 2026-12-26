@@ -1,15 +1,22 @@
+import re
 import threading
 import uuid
-import re
-from datetime import datetime
 from collections import deque
-from queue import Queue as _Queue
 from dataclasses import dataclass, field
-from typing import Optional, Dict, List
+from datetime import datetime
 from enum import Enum
-from PySide6.QtCore import QObject, Signal, QTimer
+from queue import Queue as _Queue
+from typing import Dict, List, Optional
+
 import yt_dlp
-from .utils import validate_url, is_playlist_url, extract_video_id, _friendly_error
+from PySide6.QtCore import QObject, QTimer, Signal
+
+from .settings_history import settings
+from .utils import (
+    _flatten_entries, _friendly_error, extract_video_id, is_playlist_url,
+    validate_url,
+)
+
 
 class LinkStatus(Enum):
     PENDING    = "pending"
@@ -96,7 +103,7 @@ class LinkQueue(QObject):
                 item.views    = info.get("view_count", 0)
                 item.channel  = info.get("uploader", info.get("channel", "Unknown"))
                 item.video_info = info
-                entries = info.get("entries", [])
+                entries = _flatten_entries(info.get("entries", []))
                 if entries:
                     item.is_playlist    = True
                     item.playlist_count = len(entries)
@@ -159,13 +166,18 @@ class LinkQueue(QObject):
         info_result = {}
         error_msg   = ""
         try:
+            pl_start = settings.get("playlist_start", 1)
+            pl_max   = settings.get("playlist_max", 0)
             opts = {
                 "quiet":          True,
                 "no_warnings":    True,
                 "socket_timeout": 20,
                 "extract_flat":   "in_playlist",
                 "noplaylist":     False,
+                "playliststart":  pl_start,
             }
+            if pl_max > 0:
+                opts["playlistend"] = pl_start + pl_max - 1
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info_result = ydl.extract_info(url, download=False) or {}
             success = True
@@ -174,6 +186,7 @@ class LinkQueue(QObject):
         finally:
             self._result_queue.put((vid_id, success, info_result, error_msg))
 
+    # Public API
     def add(self, url: str) -> Optional[str]:
         url = url.strip()
         if not validate_url(url):
