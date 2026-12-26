@@ -153,6 +153,12 @@ QHeaderView::section {{
 }}
 QTableWidget::item {{ padding: 8px; border-bottom: 1px solid {t['bg3']}; }}
 QTableWidget::item:selected {{ background: {t['bg4']}; color: {t['text0']}; }}
+QListWidget {{
+    background-color: {t['bg3']}; border: 1px solid {t['border']};
+    border-radius: 8px; color: {t['text1']}; padding: 4px;
+}}
+QListWidget::item {{ padding: 4px 6px; border-radius: 4px; }}
+QListWidget::item:selected {{ background: {t['accent']}22; color: {t['text0']}; }}
 QMenu {{
     background: {t['bg3']}; border: 1px solid {t['border']};
     border-radius: 8px; padding: 4px;

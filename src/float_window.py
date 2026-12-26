@@ -1,54 +1,41 @@
-import sys, subprocess, os, re, json, threading, time, uuid
+import uuid
 from pathlib import Path
-from datetime import datetime
-from collections import deque
-from queue import Queue as _Queue
-from dataclasses import dataclass, field
-from typing import Optional, Dict, List, Callable
-from enum import Enum
+from typing import List, Optional
 
-from PySide6.QtWidgets import (
-    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QLabel, QPushButton, QLineEdit, QComboBox, QCheckBox, QScrollArea,
-    QFrame, QProgressBar, QFileDialog, QMessageBox, QSystemTrayIcon,
-    QMenu, QStackedWidget, QTextEdit, QSplitter, QRadioButton,
-    QButtonGroup, QGroupBox, QListWidget, QListWidgetItem, QDialog,
-    QDialogButtonBox, QToolTip, QSizePolicy, QSpacerItem, QTabWidget,
-    QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
-)
-from PySide6.QtCore import (
-    Qt, QThread, Signal, QObject, QTimer, QSize, QPoint,
-    QPropertyAnimation, QEasingCurve, QRect, QMimeData,
-)
+from PySide6.QtCore import Qt, QPoint, QRect, QTimer, QUrl, Signal
 from PySide6.QtGui import (
-    QIcon, QPixmap, QColor, QPainter, QPen, QBrush,
-    QLinearGradient, QPainterPath, QCursor, QClipboard, QAction,
-    QFontDatabase, QPalette, QShortcut, QKeySequence,
+    QBrush, QColor, QDesktopServices, QDragEnterEvent, QDropEvent, QIcon,
+    QKeySequence, QPainter, QPen, QPixmap, QShortcut,
+)
+from PySide6.QtWidgets import (
+    QApplication, QButtonGroup, QComboBox, QDialog, QFrame, QHBoxLayout,
+    QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressBar,
+    QPushButton, QRadioButton, QScrollArea, QStackedWidget, QSystemTrayIcon,
+    QVBoxLayout, QWidget,
 )
 
-# Import local modules
-from .themes import T, build_stylesheet, CURRENT_THEME
-from .utils import (
-    get_download_dir, validate_url, is_playlist_url, extract_video_id,
-    fmt_dur, fmt_views, fmt_bytes, fmt_elapsed, _friendly_error,
-    VIDEO_QUALITIES, AUDIO_QUALITIES, VIDEO_FORMATS, AUDIO_FORMATS
-)
-from .settings_history import settings, history
-from .link_queue import link_queue, LinkItem, LinkStatus
-from .download_manager import download_manager, DLItem
-from .ui_helpers import make_label, make_btn, sep, pill, scroll_area, empty_state
+from . import themes as _themes
+from .app_utils import check_deno, check_ffmpeg, install_hint_deno
 from .dialogs.playlist_dialog import PlaylistDialog
 from .dialogs.shortcut_overlay import ShortcutOverlay
-from .pages import StartPage, PendingPage, QueuePage, HistoryPage, SettingsPage
+from .download_manager import DLItem, download_manager
+from .link_queue import LinkItem, link_queue
+from .pages import HistoryPage, PendingPage, QueuePage, SettingsPage, StartPage
+from .settings_history import build_config, settings
+from .themes import T, build_stylesheet
+from .ui_helpers import make_btn, make_label, sep
+from .utils import (
+    AUDIO_FORMATS, AUDIO_QUALITIES, fmt_dur, fmt_views,
+    get_available_audio_languages, get_available_video_qualities,
+    validate_url, VIDEO_FORMATS, VIDEO_QUALITIES,
+)
 
-# ----------------------------------------------------------------------
-# FLOATING WINDOW CLASSES
-# ----------------------------------------------------------------------
 
 class _FloatContent(QFrame):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("float_win")
+
 
 class _MiniContent(_FloatContent):
     url_submitted = Signal(str)
@@ -56,8 +43,7 @@ class _MiniContent(_FloatContent):
     def __init__(self, parent=None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 12, 16, 12)
-        layout.setSpacing(8)
+        layout.setContentsMargins(16, 12, 16, 12); layout.setSpacing(8)
 
         hdr = QHBoxLayout()
         hdr.addWidget(make_label("📥 YT DOWNLOADER PRO", bold=True, color=T("text2")))
@@ -87,8 +73,7 @@ class _MiniContent(_FloatContent):
             self._set_status("⚠ Not a valid YouTube URL", T("warning"))
 
     def _set_status(self, msg: str, color: str):
-        self._status.setText(msg)
-        self._status.setStyleSheet(f"color: {color};")
+        self._status.setText(msg); self._status.setStyleSheet(f"color: {color};")
         QTimer.singleShot(2500, lambda: self._status.setText(""))
 
     def set_url(self, url: str):
@@ -101,47 +86,42 @@ class _VideoContent(_FloatContent):
 
     def __init__(self, item: LinkItem, parent=None):
         super().__init__(parent)
-        self._item = item
-        self._q_combo = None
+        self._item      = item
+        self._q_combo   = None
         self._fmt_combo = None
-        self._type_bg = None
+        self._lang_combo = None
+        self._clip_start_edit = None
+        self._clip_end_edit   = None
+        self._type_bg   = None
         self._build()
 
     def _build(self):
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 14, 16, 14)
-        layout.setSpacing(10)
+        layout.setContentsMargins(16, 14, 16, 14); layout.setSpacing(10)
 
         hdr = QHBoxLayout()
         status_color = T("playlist") if self._item.is_playlist else T("success")
-        status_text = "📋 PLAYLIST" if self._item.is_playlist else "▶ VIDEO READY"
+        status_text  = "📋 PLAYLIST" if self._item.is_playlist else "▶ VIDEO READY"
         hdr.addWidget(make_label(status_text, bold=True, color=status_color))
         hdr.addStretch()
         close_btn = make_btn("✕", "btn_icon", callback=self.collapse_requested.emit)
-        close_btn.setFixedSize(24, 24)
-        hdr.addWidget(close_btn)
+        close_btn.setFixedSize(24, 24); hdr.addWidget(close_btn)
         layout.addLayout(hdr)
 
-        info_card = QFrame()
-        info_card.setObjectName("card")
+        info_card = QFrame(); info_card.setObjectName("card")
         info_layout = QVBoxLayout(info_card)
-        info_layout.setContentsMargins(12, 10, 12, 10)
-        info_layout.setSpacing(4)
+        info_layout.setContentsMargins(12, 10, 12, 10); info_layout.setSpacing(4)
         title = self._item.title[:52] + ("…" if len(self._item.title) > 52 else "")
-        title_lbl = make_label(title, bold=True)
-        title_lbl.setWordWrap(True)
+        title_lbl = make_label(title, bold=True); title_lbl.setWordWrap(True)
         info_layout.addWidget(title_lbl)
 
         meta_parts: List[str] = []
         if self._item.is_playlist:
             meta_parts.append(f"{self._item.playlist_count} videos")
         else:
-            if self._item.duration:
-                meta_parts.append(fmt_dur(self._item.duration))
-            if self._item.views:
-                meta_parts.append(f"{fmt_views(self._item.views)} views")
-        if self._item.channel:
-            meta_parts.append(self._item.channel[:28])
+            if self._item.duration: meta_parts.append(fmt_dur(self._item.duration))
+            if self._item.views:    meta_parts.append(f"{fmt_views(self._item.views)} views")
+        if self._item.channel: meta_parts.append(self._item.channel[:28])
         if meta_parts:
             info_layout.addWidget(make_label("  ·  ".join(meta_parts), color=T("text2")))
         layout.addWidget(info_card)
@@ -150,125 +130,136 @@ class _VideoContent(_FloatContent):
         if self._item.is_playlist:
             pl_btn = make_btn("📋  Select & Download", "btn_primary",
                               callback=self._playlist_dialog)
-            pl_btn.setFixedHeight(42)
-            layout.addWidget(pl_btn)
+            pl_btn.setFixedHeight(42); layout.addWidget(pl_btn)
         else:
             q_row = QHBoxLayout()
             vid_btn = make_btn("▶  Video", "btn_primary",
                                callback=lambda: self._quick_dl("video"))
             vid_btn.setFixedHeight(42)
-            aud_btn = QPushButton("♪  Audio")
-            aud_btn.setObjectName("btn_secondary")
-            aud_btn.setFixedHeight(42)
-            aud_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            aud_btn = QPushButton("♪  Audio"); aud_btn.setObjectName("btn_secondary")
+            aud_btn.setFixedHeight(42); aud_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             aud_btn.clicked.connect(lambda: self._quick_dl("audio"))
-            q_row.addWidget(vid_btn)
-            q_row.addWidget(aud_btn)
+            q_row.addWidget(vid_btn); q_row.addWidget(aud_btn)
             layout.addLayout(q_row)
 
             layout.addWidget(sep())
             layout.addWidget(make_label("CUSTOM OPTIONS", "section_label"))
+
             opt_row = QHBoxLayout()
             opt_row.addWidget(make_label("Quality:"))
             self._q_combo = QComboBox()
-            self._q_combo.addItems(VIDEO_QUALITIES)
-            self._q_combo.setCurrentText(settings.get("video_quality"))
+            dynamic_q = get_available_video_qualities(self._item.video_info)
+            if dynamic_q:
+                for h, label in dynamic_q:
+                    self._q_combo.addItem(label, h)
+                self._q_combo.addItem("Best Available", -1)
+            else:
+                self._q_combo.addItems(VIDEO_QUALITIES)
+                self._q_combo.setCurrentText(settings.get("video_quality"))
             opt_row.addWidget(self._q_combo)
+
             opt_row.addWidget(make_label("Format:"))
-            self._fmt_combo = QComboBox()
-            self._fmt_combo.addItems(VIDEO_FORMATS)
+            self._fmt_combo = QComboBox(); self._fmt_combo.addItems(VIDEO_FORMATS)
             self._fmt_combo.setCurrentText(settings.get("video_format"))
             opt_row.addWidget(self._fmt_combo)
             layout.addLayout(opt_row)
 
-            type_row = QHBoxLayout()
-            type_row.addWidget(make_label("Type:"))
+            audio_langs = get_available_audio_languages(self._item.video_info)
+            if audio_langs:
+                lang_row = QHBoxLayout()
+                lang_row.addWidget(make_label("Audio language:"))
+                self._lang_combo = QComboBox()
+                self._lang_combo.addItem("Auto (Settings priority)", "")
+                for code in audio_langs:
+                    self._lang_combo.addItem(code, code)
+                lang_row.addWidget(self._lang_combo)
+                lang_row.addStretch()
+                layout.addLayout(lang_row)
+
+            clip_row = QHBoxLayout()
+            clip_row.addWidget(make_label("Clip start:"))
+            self._clip_start_edit = QLineEdit(); self._clip_start_edit.setPlaceholderText("0:00")
+            self._clip_start_edit.setFixedWidth(70)
+            clip_row.addWidget(self._clip_start_edit)
+            clip_row.addWidget(make_label("end:"))
+            self._clip_end_edit = QLineEdit(); self._clip_end_edit.setPlaceholderText("(end)")
+            self._clip_end_edit.setFixedWidth(70)
+            clip_row.addWidget(self._clip_end_edit)
+            clip_row.addStretch()
+            layout.addLayout(clip_row)
+
+            type_row = QHBoxLayout(); type_row.addWidget(make_label("Type:"))
             self._type_bg = QButtonGroup(self)
             for i, label in enumerate(["Video", "Audio"]):
-                rb = QRadioButton(label)
-                rb.setChecked(i == 0)
-                self._type_bg.addButton(rb, i)
-                type_row.addWidget(rb)
-            type_row.addStretch()
-            layout.addLayout(type_row)
+                rb = QRadioButton(label); rb.setChecked(i == 0)
+                self._type_bg.addButton(rb, i); type_row.addWidget(rb)
+            type_row.addStretch(); layout.addLayout(type_row)
             self._type_bg.idToggled.connect(self._on_type_toggle)
 
             custom_dl_btn = make_btn("Download with these options", "btn_primary",
                                      callback=self._dl_custom)
-            custom_dl_btn.setFixedHeight(38)
-            layout.addWidget(custom_dl_btn)
+            custom_dl_btn.setFixedHeight(38); layout.addWidget(custom_dl_btn)
 
     def _on_type_toggle(self, id_: int, checked: bool):
-        if not checked or self._q_combo is None:
-            return
+        if not checked or self._q_combo is None: return
         is_audio = (id_ == 1)
-        self._q_combo.blockSignals(True)
-        self._fmt_combo.blockSignals(True)
-        self._q_combo.clear()
-        self._fmt_combo.clear()
+        self._q_combo.blockSignals(True); self._fmt_combo.blockSignals(True)
+        self._q_combo.clear(); self._fmt_combo.clear()
         if is_audio:
-            self._q_combo.addItems(AUDIO_QUALITIES)
-            self._fmt_combo.addItems(AUDIO_FORMATS)
+            self._q_combo.addItems(AUDIO_QUALITIES); self._fmt_combo.addItems(AUDIO_FORMATS)
             self._q_combo.setCurrentText(settings.get("audio_quality"))
             self._fmt_combo.setCurrentText(settings.get("audio_format"))
         else:
-            self._q_combo.addItems(VIDEO_QUALITIES)
+            dynamic_q = get_available_video_qualities(self._item.video_info)
+            if dynamic_q:
+                for h, label in dynamic_q:
+                    self._q_combo.addItem(label, h)
+                self._q_combo.addItem("Best Available", -1)
+            else:
+                self._q_combo.addItems(VIDEO_QUALITIES)
+                self._q_combo.setCurrentText(settings.get("video_quality"))
             self._fmt_combo.addItems(VIDEO_FORMATS)
-            self._q_combo.setCurrentText(settings.get("video_quality"))
             self._fmt_combo.setCurrentText(settings.get("video_format"))
-        self._q_combo.blockSignals(False)
-        self._fmt_combo.blockSignals(False)
+        self._q_combo.blockSignals(False); self._fmt_combo.blockSignals(False)
 
     def _quick_dl(self, dl_type: str):
-        key = "video" if dl_type == "video" else "audio"
-        cfg = {
-            "type": dl_type,
-            "quality": settings.get(f"{key}_quality"),
-            "format": settings.get(f"{key}_format").lower(),
-            "subs": settings.get("write_subs"),
-            "sub_lang": settings.get("sub_lang"),
-            "embed_thumb": settings.get("embed_thumbnail"),
-            "sponsorblock": settings.get("sponsorblock"),
-            "prefer_playlist_folder": settings.get("prefer_playlist_folder"),
-        }
+        cfg = build_config(dl_type)
         self.download_requested.emit(cfg)
 
     def _dl_custom(self):
-        if self._q_combo is None:
-            return
+        if self._q_combo is None: return
         is_audio = (self._type_bg.checkedId() == 1)
-        cfg = {
-            "type": "audio" if is_audio else "video",
-            "quality": self._q_combo.currentText(),
-            "format": self._fmt_combo.currentText().lower(),
-            "subs": settings.get("write_subs"),
-            "sub_lang": settings.get("sub_lang"),
-            "embed_thumb": settings.get("embed_thumbnail"),
-            "sponsorblock": settings.get("sponsorblock"),
-            "prefer_playlist_folder": settings.get("prefer_playlist_folder"),
-        }
+        cfg = build_config(
+            "audio" if is_audio else "video",
+            quality=self._q_combo.currentText(),
+            fmt=self._fmt_combo.currentText().lower(),
+        )
+        if self._lang_combo is not None:
+            chosen = self._lang_combo.currentData()
+            if chosen:
+                cfg["audio_lang"] = chosen
+        if self._clip_start_edit is not None:
+            cfg["clip_start"] = self._clip_start_edit.text().strip()
+            cfg["clip_end"]   = self._clip_end_edit.text().strip()
         self.download_requested.emit(cfg)
 
     def _playlist_dialog(self):
         dlg = PlaylistDialog(self._item, self)
-        if dlg.exec() != 1:
-            return
-        cfg = dlg.get_config()
+        if dlg.exec() != QDialog.DialogCode.Accepted: return
+        cfg      = dlg.get_config()
         selected = cfg.pop("selected_indices", [])
-        entries = self._item.playlist_entries
-        if not selected:
-            return
+        entries  = self._item.playlist_entries
+        if not selected: return
         if len(selected) == len(entries):
             self.download_requested.emit(cfg)
         else:
             for idx in selected:
-                if idx >= len(entries):
-                    continue
+                if idx >= len(entries): continue
                 entry = entries[idx]
-                url = entry.get("url") or f"https://youtube.com/watch?v={entry.get('id','')}"
+                url   = entry.get("url") or f"https://youtube.com/watch?v={entry.get('id','')}"
                 sub_dl = DLItem(
                     id=str(uuid.uuid4()), url=url,
-                    title=entry.get("title", "Unknown"),
+                    title=entry.get("title","Unknown"),
                     config=cfg.copy(), save_path=settings.get("download_path"),
                 )
                 download_manager.enqueue(sub_dl)
@@ -345,6 +336,9 @@ class _DownloadsContent(_FloatContent):
             if dl.eta:
                 info.addWidget(make_label(f"ETA {dl.eta}", color=T("text2")))
             info.addStretch()
+            pause_btn = make_btn("⏸", "btn_icon", callback=lambda: download_manager.pause(dl.id))
+            pause_btn.setFixedSize(22, 22)
+            info.addWidget(pause_btn)
             cancel_btn = make_btn("✕", "btn_icon", callback=lambda: download_manager.cancel(dl.id))
             cancel_btn.setFixedSize(22, 22)
             info.addWidget(cancel_btn)
@@ -355,7 +349,7 @@ class _DownloadsContent(_FloatContent):
             cancel_btn.setFixedHeight(28)
             layout.addWidget(cancel_btn)
         else:
-            layout.addWidget(make_label(dl.status.upper(), color=T("text2")))
+            layout.addWidget(make_label(dl.status.replace("_", " ").upper(), color=T("text2")))
         return card
 
 
@@ -371,9 +365,10 @@ class FloatWindow(QWidget):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-        self._main_ref = parent
-        self._drag_pos = QPoint()
-        self._last_clip = ""
+        self.setAcceptDrops(True)
+        self._main_ref       = parent
+        self._drag_pos       = QPoint()
+        self._last_clip      = ""
         self._current_link: Optional[LinkItem] = None
         self._content_widget: Optional[QWidget] = None
         self._mode = "mini"
@@ -386,9 +381,8 @@ class FloatWindow(QWidget):
         self._show_video_signal.connect(self._do_show_video,
                                         Qt.ConnectionType.QueuedConnection)
 
-        self._clip_timer = QTimer(self)
-        self._clip_timer.timeout.connect(self._poll_clipboard)
-        self._clip_timer.start(800)
+        # Détection presse-papiers par signal (plus de polling)
+        QApplication.clipboard().dataChanged.connect(self._on_clipboard_changed)
 
         link_queue.updated.connect(self._on_queue_update,
                                    Qt.ConnectionType.QueuedConnection)
@@ -400,6 +394,22 @@ class FloatWindow(QWidget):
         screen = QApplication.primaryScreen().availableGeometry()
         self.move(screen.right() - self.sizeHint().width() - 20, screen.top() + 60)
 
+    def dragEnterEvent(self, event: QDragEnterEvent):
+        if event.mimeData().hasText() or event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event: QDropEvent):
+        text = ""
+        if event.mimeData().hasUrls():
+            text = "\n".join(u.toString() for u in event.mimeData().urls())
+        elif event.mimeData().hasText():
+            text = event.mimeData().text()
+        for line in text.splitlines():
+            line = line.strip()
+            if validate_url(line):
+                link_queue.add(line)
+        event.acceptProposedAction()
+
     def _on_dl_update(self):
         if self._mode == "downloads" and isinstance(self._content_widget, _DownloadsContent):
             self._content_widget.refresh()
@@ -409,9 +419,6 @@ class FloatWindow(QWidget):
             self._update_mini_status()
 
     def _update_mini_status(self):
-        # Ne s'applique qu'au panneau _MiniContent
-        if not isinstance(self._content_widget, _MiniContent):
-            return
         active = download_manager.stats()["active"]
         if active > 0:
             self._content_widget._set_status(f"⬇️ {active} téléchargement(s) en cours", T("info"))
@@ -476,16 +483,12 @@ class FloatWindow(QWidget):
         item = self._current_link
         if not item:
             return
-        frozen_config = {
-            "type": config["type"],
-            "quality": config["quality"],
-            "format": config["format"],
-            "subs": config.get("subs", False),
-            "sub_lang": config.get("sub_lang", "en"),
-            "embed_thumb": config.get("embed_thumb", True),
-            "sponsorblock": config.get("sponsorblock", True),
-            "prefer_playlist_folder": config.get("prefer_playlist_folder", True),
-        }
+        frozen_config = build_config(
+            config["type"], quality=config.get("quality"), fmt=config.get("format"),
+            audio_lang=config.get("audio_lang", ""),
+            clip_start=config.get("clip_start", ""),
+            clip_end=config.get("clip_end", ""),
+        )
         dl = DLItem(
             id=str(uuid.uuid4()), url=item.url, title=item.title,
             config=frozen_config, save_path=settings.get("download_path"),
@@ -495,12 +498,13 @@ class FloatWindow(QWidget):
         link_queue.remove(item.video_id)
         self._current_link = None
         QTimer.singleShot(100, self._on_queue_update)
+        self._update_mini_status()
 
     def _collapse(self):
         self._current_link = None
         self._switch_to_mini()
 
-    def _poll_clipboard(self):
+    def _on_clipboard_changed(self):
         if not settings.get("auto_paste"):
             return
         try:
@@ -526,20 +530,20 @@ class FloatWindow(QWidget):
             self.move(event.globalPosition().toPoint() - self._drag_pos)
             event.accept()
 
+# ═══════════════════════════════════════════════════════════════════════════════
+#  MAIN WINDOW
+# ═══════════════════════════════════════════════════════════════════════════════
 
-# ----------------------------------------------------------------------
-# MAIN WINDOW
-# ----------------------------------------------------------------------
 
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        global CURRENT_THEME
-        CURRENT_THEME = settings.get("theme", "midnight")
+        _themes.CURRENT_THEME = settings.get("theme", "midnight")
         self.setWindowTitle("YouTube Downloader Pro")
         self.setMinimumSize(880, 600)
         self.resize(1080, 700)
-        self._apply_theme(CURRENT_THEME)
+        self.setAcceptDrops(True)
+        self._apply_theme(_themes.CURRENT_THEME)
         self._build()
 
         self._float_win = FloatWindow(self)
@@ -550,22 +554,61 @@ class MainWindow(QMainWindow):
 
         link_queue.start_watchdog()
         download_manager.start_watchdog()
+        download_manager.load_persisted_queue()
+        download_manager.download_completed.connect(self._on_download_completed)
 
         link_queue.updated.connect(self._update_sidebar_status)
         download_manager.updated.connect(self._update_sidebar_status)
         self._update_sidebar_status()
 
+    def dragEnterEvent(self, event: QDragEnterEvent):
+        if event.mimeData().hasText() or event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event: QDropEvent):
+        text = ""
+        if event.mimeData().hasUrls():
+            text = "\n".join(u.toString() for u in event.mimeData().urls())
+        elif event.mimeData().hasText():
+            text = event.mimeData().text()
+        added = 0
+        for line in text.splitlines():
+            line = line.strip()
+            if validate_url(line) and link_queue.add(line):
+                added += 1
+        if added:
+            self._navigate("pending")
+        event.acceptProposedAction()
+
+    def _on_download_completed(self, title: str, path: str):
+        if settings.get("notify_on_complete") and hasattr(self, "_tray"):
+            self._tray.showMessage("Download Complete", title[:80],
+                                   QSystemTrayIcon.MessageIcon.Information, 4000)
+        if settings.get("open_folder_after") and path:
+            folder = Path(path).parent if Path(path).is_file() else Path(path)
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
     def _apply_theme(self, theme_key: str):
-        global CURRENT_THEME
-        CURRENT_THEME = theme_key
+        _themes.CURRENT_THEME = theme_key
         QApplication.instance().setStyleSheet(build_stylesheet(theme_key))
 
     def _build(self):
         central = QWidget()
         self.setCentralWidget(central)
-        root = QHBoxLayout(central)
+        outer_v = QVBoxLayout(central)
+        outer_v.setContentsMargins(0, 0, 0, 0)
+        outer_v.setSpacing(0)
+
+        self._banner_container = QVBoxLayout()
+        self._banner_container.setContentsMargins(0, 0, 0, 0)
+        self._banner_container.setSpacing(0)
+        outer_v.addLayout(self._banner_container)
+        self._build_dependency_banners()
+
+        root = QHBoxLayout()
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
+        outer_v.addLayout(root)
 
         sidebar = QWidget()
         sidebar.setObjectName("sidebar")
@@ -645,6 +688,25 @@ class MainWindow(QMainWindow):
         root.addWidget(self._stack)
         self._navigate("start")
 
+    def _build_dependency_banners(self):
+        if not check_ffmpeg():
+            self._banner_container.addWidget(self._make_banner(
+                "⚠ FFmpeg not found — merging, MP3 conversion and thumbnail embedding will fail. "
+                "Install it and add it to your PATH.", T("error")))
+        if not check_deno():
+            self._banner_container.addWidget(self._make_banner(
+                "⚠ Deno runtime not found — some YouTube downloads may fail. "
+                f"Install with: {install_hint_deno()}", T("warning")))
+
+    def _make_banner(self, text: str, color: str) -> QWidget:
+        banner = QLabel(text)
+        banner.setWordWrap(True)
+        banner.setStyleSheet(
+            f"background:{color}22; color:{color}; padding:8px 14px; "
+            f"border-bottom: 1px solid {color}55; font-weight:600;"
+        )
+        return banner
+
     def _setup_shortcuts(self):
         page_ids = ["start", "pending", "queue", "history", "settings"]
         for i, pid in enumerate(page_ids, 1):
@@ -721,7 +783,7 @@ class MainWindow(QMainWindow):
                 self.link_status.setStyleSheet(f"color: {T('text3')};")
 
             av = lc["available"]
-            nav_text = f"  ⏳  Pending Links" + (f" ({av})" if av else "")
+            nav_text = "  ⏳  Pending Links" + (f" ({av})" if av else "")
             self._nav_btns["pending"].setText(nav_text)
 
             ds = download_manager.stats()
@@ -751,12 +813,10 @@ class MainWindow(QMainWindow):
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
         self._tray = QSystemTrayIcon(self)
-        pix = QPixmap(32, 32)
-        pix.fill(Qt.GlobalColor.transparent)
-        p = QPainter(pix)
+        pix = QPixmap(32, 32); pix.fill(Qt.GlobalColor.transparent)
+        p   = QPainter(pix)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setBrush(QBrush(QColor(T("accent"))))
-        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(QColor(T("accent")))); p.setPen(Qt.PenStyle.NoPen)
         p.drawEllipse(2, 2, 28, 28)
         p.setPen(QPen(QColor("white"), 2))
         p.drawText(QRect(0, 0, 32, 32), Qt.AlignmentFlag.AlignCenter, "▶")

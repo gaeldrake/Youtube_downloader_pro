@@ -1,19 +1,25 @@
-from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-                               QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
-                               QCheckBox, QWidget, QComboBox, QDialogButtonBox)
-from PySide6.QtCore import Qt
-from ..ui_helpers import make_label, make_btn, pill, sep
-from ..utils import VIDEO_QUALITIES, AUDIO_QUALITIES, VIDEO_FORMATS, AUDIO_FORMATS
-from ..settings_history import settings
+from typing import List
+
+from PySide6.QtWidgets import (
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
+    QDialogButtonBox, QHeaderView, QHBoxLayout, QTableWidget,
+    QTableWidgetItem, QVBoxLayout, QWidget,
+)
+
 from ..link_queue import LinkItem
+from ..settings_history import build_config, settings
+from ..themes import T
+from ..ui_helpers import make_btn, make_label, pill, sep
+from ..utils import AUDIO_FORMATS, AUDIO_QUALITIES, VIDEO_FORMATS, VIDEO_QUALITIES
+
 
 class PlaylistDialog(QDialog):
     def __init__(self, link_item: LinkItem, parent=None):
         super().__init__(parent)
         self.link_item = link_item
         self.setWindowTitle("Playlist — Select Videos")
-        self.setMinimumSize(600, 500)
-        self.setStyleSheet(parent.styleSheet() if parent else "")
+        self.setMinimumSize(600, 520)
+        self.setStyleSheet(QApplication.instance().styleSheet())
         self._build()
 
     def _build(self):
@@ -26,7 +32,7 @@ class PlaylistDialog(QDialog):
         count = pill(f"{self.link_item.playlist_count} videos", "playlist")
         hdr.addWidget(title); hdr.addStretch(); hdr.addWidget(count)
         layout.addLayout(hdr)
-        layout.addWidget(make_label(f"Channel: {self.link_item.channel}", color="#8b949e"))
+        layout.addWidget(make_label(f"Channel: {self.link_item.channel}", color=T("text2")))
         layout.addWidget(sep())
 
         sel_row = QHBoxLayout()
@@ -47,7 +53,7 @@ class PlaylistDialog(QDialog):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.table.verticalHeader().setVisible(False)
 
-        self._checks: list = []
+        self._checks: List[QCheckBox] = []
         for i, entry in enumerate(entries):
             cb = QCheckBox(); cb.setChecked(True)
             cb.stateChanged.connect(self._update_count)
@@ -78,6 +84,13 @@ class PlaylistDialog(QDialog):
         layout.addLayout(cfg_row)
         self.type_combo.currentIndexChanged.connect(self._on_type_change)
 
+        note = make_label(
+            "Note: per-item audio language and clipping aren't available for bulk "
+            "playlist downloads — use the global preferred language in Settings.",
+            color=T("text3"))
+        note.setWordWrap(True)
+        layout.addWidget(note)
+
         btns = QDialogButtonBox()
         dl_btn = make_btn("Download Selected", "btn_primary"); dl_btn.clicked.connect(self.accept)
         cancel_btn = make_btn("Cancel", "btn_secondary"); cancel_btn.clicked.connect(self.reject)
@@ -97,7 +110,6 @@ class PlaylistDialog(QDialog):
     def _on_type_change(self, idx):
         is_audio = idx == 1
         self.quality_combo.clear(); self.format_combo.clear()
-        from ..utils import AUDIO_QUALITIES, AUDIO_FORMATS, VIDEO_QUALITIES, VIDEO_FORMATS
         if is_audio:
             self.quality_combo.addItems(AUDIO_QUALITIES)
             self.format_combo.addItems(AUDIO_FORMATS)
@@ -108,12 +120,10 @@ class PlaylistDialog(QDialog):
     def get_config(self):
         is_audio = self.type_combo.currentIndex() == 1
         selected_indices = [i for i, cb in enumerate(self._checks) if cb.isChecked()]
-        return {
-            "type":             "audio" if is_audio else "video",
-            "quality":          self.quality_combo.currentText(),
-            "format":           self.format_combo.currentText().lower(),
-            "selected_indices": selected_indices,
-            "subs":             settings.get("write_subs"),
-            "sub_lang":         settings.get("sub_lang"),
-            "embed_thumb":      settings.get("embed_thumbnail"),
-        }
+        cfg = build_config(
+            "audio" if is_audio else "video",
+            quality=self.quality_combo.currentText(),
+            fmt=self.format_combo.currentText().lower(),
+        )
+        cfg["selected_indices"] = selected_indices
+        return cfg

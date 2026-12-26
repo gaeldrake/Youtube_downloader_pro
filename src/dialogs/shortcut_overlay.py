@@ -1,7 +1,10 @@
-from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLabel, QFrame
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QShortcut, QKeySequence
-from ..ui_helpers import make_label, make_btn, sep
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import QDialog, QFrame, QHBoxLayout, QLabel, QVBoxLayout
+
+from ..themes import T
+from ..ui_helpers import make_btn, make_label, sep
+
 
 SHORTCUT_REFERENCE = [
     ("Navigation", [
@@ -20,6 +23,7 @@ SHORTCUT_REFERENCE = [
     ("Interface", [
         ("?",             "Show this shortcuts overlay"),
         ("Esc",           "Close this overlay"),
+        ("Drag & Drop",   "Drop YouTube links anywhere on the window"),
     ]),
 ]
 
@@ -52,7 +56,6 @@ class ShortcutOverlay(QDialog):
         grid = QHBoxLayout()
         grid.setSpacing(32)
 
-        from ..themes import T
         for section, items in SHORTCUT_REFERENCE:
             col = QVBoxLayout()
             col.setSpacing(8)

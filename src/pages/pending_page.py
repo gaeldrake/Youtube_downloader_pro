@@ -1,17 +1,20 @@
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QFrame, QLabel, QPushButton, QScrollArea, QDialog, QTextEdit
-from PySide6.QtCore import Qt, QTimer
-from typing import Dict
-from datetime import datetime
-
-from ..ui_helpers import make_label, make_btn, pill, scroll_area, empty_state, sep
-from ..link_queue import link_queue, LinkItem, LinkStatus
-from ..download_manager import download_manager, DLItem
-from ..settings_history import settings
-from ..utils import fmt_dur, fmt_views, fmt_elapsed
-from ..dialogs.playlist_dialog import PlaylistDialog
-from ..themes import T
-
 import uuid
+from datetime import datetime
+from typing import Dict
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QDialog, QFrame, QHBoxLayout, QPushButton, QTextEdit, QVBoxLayout, QWidget,
+)
+
+from ..dialogs.playlist_dialog import PlaylistDialog
+from ..download_manager import DLItem, download_manager
+from ..link_queue import LinkItem, LinkStatus, link_queue
+from ..settings_history import build_config, settings
+from ..themes import T
+from ..ui_helpers import empty_state, make_btn, make_label, pill, scroll_area, sep
+from ..utils import fmt_dur, fmt_elapsed, fmt_views, get_available_audio_languages
+
 
 class PendingPage(QWidget):
     def __init__(self, parent=None):
@@ -21,8 +24,7 @@ class PendingPage(QWidget):
 
     def _build(self):
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(30, 25, 30, 20)
-        layout.setSpacing(16)
+        layout.setContentsMargins(30, 25, 30, 20); layout.setSpacing(16)
 
         hdr = QHBoxLayout()
         hdr.addWidget(make_label("Pending Links", "page_title"))
@@ -35,31 +37,25 @@ class PendingPage(QWidget):
         self._current_tab = "available"
         self.tab_btns: Dict[str, QPushButton] = {}
         for tab_id, text in [("available","Available"),("processing","Processing"),("failed","Failed")]:
-            btn = make_btn(text, "btn_secondary")
-            btn.setCheckable(True)
-            btn.setFixedHeight(36)
+            btn = make_btn(text, "btn_secondary"); btn.setCheckable(True); btn.setFixedHeight(36)
             btn.clicked.connect(lambda _, t=tab_id: self._switch_tab(t))
-            tab_row.addWidget(btn)
-            self.tab_btns[tab_id] = btn
+            tab_row.addWidget(btn); self.tab_btns[tab_id] = btn
         tab_row.addStretch()
 
         self.dl_all_btn = make_btn("⬇  Download All  (Ctrl+D)", "btn_primary",
                                    callback=self._download_all)
-        self.dl_all_btn.setFixedHeight(36)
-        tab_row.addWidget(self.dl_all_btn)
+        self.dl_all_btn.setFixedHeight(36); tab_row.addWidget(self.dl_all_btn)
 
         retry_btn = make_btn("↺  Retry All  (Ctrl+R)", "btn_secondary",
                              callback=link_queue.retry_all_failed)
-        retry_btn.setFixedHeight(36)
-        tab_row.addWidget(retry_btn)
+        retry_btn.setFixedHeight(36); tab_row.addWidget(retry_btn)
 
         clear_btn = make_btn("✕  Clear Tab", "btn_secondary", callback=self._clear_tab)
-        clear_btn.setFixedHeight(36)
-        tab_row.addWidget(clear_btn)
+        clear_btn.setFixedHeight(36); tab_row.addWidget(clear_btn)
         layout.addLayout(tab_row)
 
         self.list_container = QWidget()
-        self.list_layout = QVBoxLayout(self.list_container)
+        self.list_layout    = QVBoxLayout(self.list_container)
         self.list_layout.setSpacing(6)
         self.list_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         layout.addWidget(scroll_area(self.list_container))
@@ -71,16 +67,14 @@ class PendingPage(QWidget):
         for tid, btn in self.tab_btns.items():
             btn.setChecked(tid == tab_id)
             btn.setObjectName("btn_primary" if tid == tab_id else "btn_secondary")
-            btn.style().unpolish(btn)
-            btn.style().polish(btn)
+            btn.style().unpolish(btn); btn.style().polish(btn)
         self.dl_all_btn.setVisible(tab_id == "available")
         self.refresh()
 
     def refresh(self):
         while self.list_layout.count():
             item = self.list_layout.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+            if item.widget(): item.widget().deleteLater()
 
         counts = link_queue.counts()
         self.counts_lbl.setText(
@@ -117,11 +111,9 @@ class PendingPage(QWidget):
             self.list_layout.addWidget(self._make_card(item))
 
     def _make_card(self, item: LinkItem) -> QFrame:
-        card = QFrame()
-        card.setObjectName("card")
-        row = QHBoxLayout(card)
-        row.setContentsMargins(16, 12, 16, 12)
-        row.setSpacing(12)
+        card = QFrame(); card.setObjectName("card")
+        row  = QHBoxLayout(card)
+        row.setContentsMargins(16, 12, 16, 12); row.setSpacing(12)
 
         dot_colors = {
             LinkStatus.PENDING:    T("text3"),
@@ -138,29 +130,27 @@ class PendingPage(QWidget):
         """)
         row.addWidget(dot)
 
-        info = QVBoxLayout()
-        info.setSpacing(3)
+        info = QVBoxLayout(); info.setSpacing(3)
         title = item.title or f"Fetching… ({item.video_id})"
-        if len(title) > 65:
-            title = title[:62] + "…"
+        if len(title) > 65: title = title[:62] + "…"
         info.addWidget(make_label(title, bold=True))
 
         meta_parts = []
         if item.is_playlist:
             meta_parts.append(f"📋 Playlist — {item.playlist_count} videos")
         if item.status == LinkStatus.AVAILABLE:
-            if item.duration:
-                meta_parts.append(fmt_dur(item.duration))
-            if item.views:
-                meta_parts.append(f"{fmt_views(item.views)} views")
-            if item.channel:
-                meta_parts.append(item.channel[:30])
+            if item.duration: meta_parts.append(fmt_dur(item.duration))
+            if item.views:    meta_parts.append(f"{fmt_views(item.views)} views")
+            if item.channel:  meta_parts.append(item.channel[:30])
+            langs = get_available_audio_languages(item.video_info)
+            if langs:
+                meta_parts.append(f"🔊 {', '.join(langs[:4])}")
         elif item.status == LinkStatus.FAILED:
             meta_parts.append(f"⚠ {item.error[:80]}")
         elif item.status == LinkStatus.PROCESSING:
             elapsed = ""
             if item.started_at:
-                secs = (datetime.now() - item.started_at).total_seconds()
+                secs    = (datetime.now() - item.started_at).total_seconds()
                 elapsed = f" — {fmt_elapsed(secs)}"
             meta_parts.append(f"⟳ Fetching video info{elapsed}…")
         else:
@@ -168,13 +158,10 @@ class PendingPage(QWidget):
 
         meta_color = T("error") if item.status == LinkStatus.FAILED else T("text2")
         info.addWidget(make_label(" · ".join(meta_parts), color=meta_color))
-        row.addLayout(info)
-        row.addStretch()
+        row.addLayout(info); row.addStretch()
 
-        if item.is_playlist:
-            row.addWidget(pill("PLAYLIST", "playlist"))
-        elif item.status == LinkStatus.AVAILABLE:
-            row.addWidget(pill("READY", "success"))
+        if item.is_playlist:        row.addWidget(pill("PLAYLIST", "playlist"))
+        elif item.status == LinkStatus.AVAILABLE: row.addWidget(pill("READY", "success"))
 
         if item.status == LinkStatus.AVAILABLE:
             if item.is_playlist:
@@ -183,24 +170,20 @@ class PendingPage(QWidget):
             else:
                 dl_btn = make_btn("Download", "btn_primary",
                                   callback=lambda _, i=item: self._download_item(i))
-            dl_btn.setFixedHeight(34)
-            row.addWidget(dl_btn)
+            dl_btn.setFixedHeight(34); row.addWidget(dl_btn)
 
         if item.status == LinkStatus.FAILED:
             retry_btn = make_btn("Retry", "btn_secondary",
                                  callback=lambda _, i=item: link_queue.retry(i.video_id))
-            retry_btn.setFixedHeight(34)
-            row.addWidget(retry_btn)
+            retry_btn.setFixedHeight(34); row.addWidget(retry_btn)
 
             detail_btn = make_btn("Details", "btn_secondary",
                                   callback=lambda _, i=item: self._show_error_detail(i))
-            detail_btn.setFixedHeight(34)
-            row.addWidget(detail_btn)
+            detail_btn.setFixedHeight(34); row.addWidget(detail_btn)
 
         rm_btn = make_btn("✕", "btn_icon",
                           callback=lambda _, i=item: link_queue.remove(i.video_id))
-        rm_btn.setFixedSize(30, 30)
-        rm_btn.setToolTip("Remove")
+        rm_btn.setFixedSize(30, 30); rm_btn.setToolTip("Remove")
         row.addWidget(rm_btn)
         return card
 
@@ -211,28 +194,16 @@ class PendingPage(QWidget):
         lay = QVBoxLayout(dlg)
         lay.addWidget(make_label(item.title or item.url, bold=True))
         lay.addWidget(sep())
-        txt = QTextEdit()
-        txt.setPlainText(item.error or "No details available.")
-        txt.setReadOnly(True)
-        txt.setFixedHeight(140)
+        txt = QTextEdit(); txt.setPlainText(item.error or "No details available.")
+        txt.setReadOnly(True); txt.setFixedHeight(140)
         lay.addWidget(txt)
         close = make_btn("Close", "btn_secondary", callback=dlg.accept)
-        close.setFixedHeight(36)
-        lay.addWidget(close)
+        close.setFixedHeight(36); lay.addWidget(close)
         dlg.exec()
 
     def _download_item(self, item: LinkItem, config: dict = None):
         if config is None:
-            config = {
-                "type":       "video",
-                "quality":    settings.get("video_quality"),
-                "format":     settings.get("video_format").lower(),
-                "subs":       settings.get("write_subs"),
-                "sub_lang":   settings.get("sub_lang"),
-                "embed_thumb": settings.get("embed_thumbnail"),
-                "sponsorblock": settings.get("sponsorblock"),
-                "prefer_playlist_folder": settings.get("prefer_playlist_folder"),
-            }
+            config = build_config("video")
         dl_item = DLItem(
             id=str(uuid.uuid4()), url=item.url, title=item.title,
             config=config, save_path=settings.get("download_path"),
@@ -243,11 +214,11 @@ class PendingPage(QWidget):
 
     def _open_playlist_dialog(self, item: LinkItem):
         dlg = PlaylistDialog(item, self)
-        if dlg.exec() != 1:  # QDialog.Accepted
+        if dlg.exec() != QDialog.DialogCode.Accepted:
             return
-        cfg = dlg.get_config()
+        cfg      = dlg.get_config()
         selected = cfg.pop("selected_indices", [])
-        entries = item.playlist_entries
+        entries  = item.playlist_entries
         if not selected:
             return
         if len(selected) == len(entries):
@@ -256,11 +227,11 @@ class PendingPage(QWidget):
             for idx in selected:
                 if idx < len(entries):
                     entry = entries[idx]
-                    url = entry.get("url") or f"https://youtube.com/watch?v={entry.get('id','')}"
-                    sub = LinkItem(url=url,
-                                   video_id=entry.get("id") or str(uuid.uuid4()),
-                                   status=LinkStatus.AVAILABLE,
-                                   title=entry.get("title","Unknown"))
+                    url   = entry.get("url") or f"https://youtube.com/watch?v={entry.get('id','')}"
+                    sub   = LinkItem(url=url,
+                                     video_id=entry.get("id") or str(uuid.uuid4()),
+                                     status=LinkStatus.AVAILABLE,
+                                     title=entry.get("title","Unknown"))
                     self._download_item(sub, cfg)
             link_queue.remove(item.video_id)
 

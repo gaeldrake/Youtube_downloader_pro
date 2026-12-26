@@ -1,8 +1,9 @@
 import json
 import threading
-from pathlib import Path
 from datetime import datetime
-from typing import List, Dict, Optional
+from typing import List
+
+from .app_utils import atomic_write_json, get_app_data_dir
 from .utils import get_download_dir
 
 class Settings:
@@ -14,7 +15,7 @@ class Settings:
         return cls._inst
 
     def _init(self):
-        self._path = Path("yt_pro_settings.json")
+        self._path = get_app_data_dir() / "settings.json"
         self._defaults = {
             "download_path": get_download_dir(),
             "video_quality": "1080p (Full HD)",
@@ -22,15 +23,30 @@ class Settings:
             "audio_quality": "320 kbps",
             "audio_format":  "MP3",
             "max_concurrent": 3,
-            "sponsorblock":   True,
+            "sponsorblock":   False,
+            "sponsorblock_categories": ["sponsor", "selfpromo", "interaction"],
             "auto_paste":     True,
             "embed_thumbnail": True,
             "write_subs":     False,
-            "sub_lang":       "en",
+            "sub_langs":      ["en"],
+            "embed_subs":     False,
+            "convert_subs_srt": True,
             "theme":          "midnight",
             "playlist_max":   0,
             "playlist_start": 1,
             "prefer_playlist_folder": True,
+            "cookies_browser": "",
+            "use_download_archive": False,
+            "preferred_audio_lang": "fr,en,original",
+            "rate_limit_kbps": 0,
+            "proxy_url":      "",
+            "embed_chapters": False,
+            "write_description": False,
+            "custom_filename_template": "",
+            "open_folder_after": False,
+            "notify_on_complete": True,
+            "start_with_windows": False,
+            "scheduled_start": "",
         }
         self._lock = threading.Lock()
         self._data = self._load()
@@ -45,12 +61,8 @@ class Settings:
         return self._defaults.copy()
 
     def save(self):
-        try:
-            with self._lock:
-                with open(self._path, 'w') as f:
-                    json.dump(self._data, f, indent=2)
-        except Exception:
-            pass
+        with self._lock:
+            atomic_write_json(self._path, self._data)
 
     def get(self, k, default=None):
         return self._data.get(k, self._defaults.get(k, default))
@@ -69,7 +81,7 @@ class History:
         return cls._inst
 
     def _init(self):
-        self._path = Path("yt_pro_history.json")
+        self._path = get_app_data_dir() / "history.json"
         self._lock = threading.Lock()
         self._data: List[dict] = self._load()
 
@@ -83,12 +95,8 @@ class History:
         return []
 
     def save(self):
-        try:
-            with self._lock:
-                with open(self._path, 'w') as f:
-                    json.dump(self._data[-1000:], f, indent=2)
-        except Exception:
-            pass
+        with self._lock:
+            atomic_write_json(self._path, self._data[-1000:])
 
     def add(self, entry: dict):
         entry["timestamp"] = datetime.now().isoformat()
@@ -114,4 +122,38 @@ class History:
         return {"total": total, "completed": completed, "failed": failed, "bytes": total_bytes}
 
 settings = Settings()
-history = History()
+history  = History()
+
+def build_config(dl_type: str, quality: str = None, fmt: str = None, **overrides) -> dict:
+    """Construit un dict de config cohérent et complet — utilisé par TOUS
+    les points d'entrée de téléchargement pour éviter les oublis de réglages."""
+    key = "video" if dl_type == "video" else "audio"
+    cfg = {
+        "type":          dl_type,
+        "quality":       quality or settings.get(f"{key}_quality"),
+        "format":        (fmt or settings.get(f"{key}_format")).lower(),
+        "subs":          settings.get("write_subs"),
+        "sub_langs":     settings.get("sub_langs", ["en"]),
+        "embed_subs":    settings.get("embed_subs"),
+        "convert_subs_srt": settings.get("convert_subs_srt"),
+        "embed_thumb":   settings.get("embed_thumbnail"),
+        "sponsorblock":  settings.get("sponsorblock"),
+        "sponsorblock_categories": settings.get("sponsorblock_categories"),
+        "prefer_playlist_folder": settings.get("prefer_playlist_folder"),
+        "playlist_start": settings.get("playlist_start", 1),
+        "playlist_max":   settings.get("playlist_max", 0),
+        "cookies_browser": settings.get("cookies_browser", ""),
+        "use_archive":    settings.get("use_download_archive", False),
+        "preferred_audio_lang": settings.get("preferred_audio_lang", ""),
+        "audio_lang":     "",   # override ponctuel choisi dans le panneau vidéo
+        "rate_limit_kbps": settings.get("rate_limit_kbps", 0),
+        "proxy_url":      settings.get("proxy_url", ""),
+        "embed_chapters": settings.get("embed_chapters", False),
+        "write_description": settings.get("write_description", False),
+        "custom_filename_template": settings.get("custom_filename_template", ""),
+        "open_folder_after": settings.get("open_folder_after", False),
+        "clip_start":     "",
+        "clip_end":       "",
+    }
+    cfg.update(overrides)
+    return cfg

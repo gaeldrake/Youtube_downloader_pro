@@ -1,6 +1,8 @@
-from PySide6.QtWidgets import QLabel, QPushButton, QFrame, QVBoxLayout, QWidget, QScrollArea
 from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QFrame, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
+
 from .themes import T
+
 
 def make_label(text, obj_name=None, parent=None, bold=False, size=None, color=None):
     lbl = QLabel(text, parent)
@@ -64,3 +66,7 @@ def empty_state(icon: str, title: str, subtitle: str = "", parent=None) -> QWidg
         layout.addWidget(sub_lbl)
 
     return container
+
+# ═══════════════════════════════════════════════════════════════════════════════
+#  KEYBOARD SHORTCUTS OVERLAY
+# ═══════════════════════════════════════════════════════════════════════════════

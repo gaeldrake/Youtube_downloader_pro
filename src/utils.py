@@ -1,6 +1,8 @@
-import os, re, sys
+import os
+import re
+import sys
 from pathlib import Path
-from typing import Optional
+from typing import Dict, List, Optional
 
 def get_download_dir() -> str:
     if sys.platform == "win32":
@@ -81,8 +83,55 @@ def fmt_elapsed(secs: float) -> str:
         return f"{int(secs)} s"
     return f"{int(secs)//60} m {int(secs)%60} s"
 
+def _flatten_entries(entries: list) -> list:
+    """Aplatit les onglets imbriqués (Vidéos/Shorts/Live) des pages @chaîne."""
+    flat = []
+    for e in (entries or []):
+        if not e:
+            continue
+        if e.get("_type") == "playlist" or e.get("entries") is not None:
+            flat.extend(_flatten_entries(e.get("entries", []) or []))
+        else:
+            flat.append(e)
+    return flat
+
+def _cleanup_partials(save_path: str):
+    try:
+        for pattern in ("*.part", "*.ytdl", "*.temp"):
+            for f in Path(save_path).rglob(pattern):
+                try:
+                    f.unlink()
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+def _parse_timecode(tc: str) -> Optional[int]:
+    """Convertit 'H:MM:SS', 'MM:SS' ou 'SS' en secondes."""
+    tc = (tc or "").strip()
+    if not tc:
+        return None
+    parts = tc.split(":")
+    try:
+        parts = [int(p) for p in parts]
+    except ValueError:
+        return None
+    while len(parts) < 3:
+        parts.insert(0, 0)
+    h, m, s = parts[-3:]
+    return h * 3600 + m * 60 + s
+
+_RETRYABLE_PATTERNS = [
+    r'HTTP Error 429', r'HTTP Error 403', r'urlopen error',
+    r'Connection refused', r'Timeout', r'Network',
+    r'Connection reset', r'Remote end closed',
+]
+
+def _is_retryable(error: str) -> bool:
+    return any(re.search(p, error, re.IGNORECASE) for p in _RETRYABLE_PATTERNS)
+
 _ERROR_PATTERNS = [
-    (r'Sign in to confirm your age',   "Age-restricted video — login required"),
+    (r'Sign in to confirm your age',   "Age-restricted video — try enabling browser cookies in Settings"),
     (r'Private video',                  "Private video — not publicly accessible"),
     (r'Video unavailable',              "Video unavailable or has been removed"),
     (r'This video is not available',    "Video not available in your region"),
@@ -99,6 +148,7 @@ _ERROR_PATTERNS = [
     (r'Watchdog timeout',               "Timed out — the operation took too long"),
     (r'no formats',                     "No downloadable formats found for this video"),
     (r'is not a valid URL',             "Invalid URL — not a recognised YouTube link"),
+    (r'Requested format is not available', "Requested quality unavailable — retried with best available"),
 ]
 
 def _friendly_error(raw: str) -> str:
@@ -115,3 +165,58 @@ VIDEO_QUALITIES = ['4320p (8K)', '2160p (4K)', '1440p (2K)', '1080p (Full HD)',
 AUDIO_QUALITIES = ['320 kbps', '256 kbps', '192 kbps', '128 kbps', '96 kbps', '64 kbps']
 VIDEO_FORMATS   = ['MP4', 'MKV', 'WEBM', 'AVI', 'MOV']
 AUDIO_FORMATS   = ['MP3', 'M4A', 'FLAC', 'WAV', 'AAC', 'OPUS']
+
+COMMON_SUBTITLE_LANGS = [
+    ("en", "English"), ("fr", "Français"), ("es", "Español"), ("de", "Deutsch"),
+    ("it", "Italiano"), ("pt", "Português"), ("ru", "Русский"), ("ja", "日本語"),
+    ("ko", "한국어"), ("zh-Hans", "中文 (简体)"), ("ar", "العربية"), ("hi", "हिन्दी"),
+    ("nl", "Nederlands"), ("tr", "Türkçe"), ("pl", "Polski"),
+]
+
+def get_available_video_qualities(video_info: dict) -> List[tuple]:
+    """Retourne [(height, label)] pour les résolutions réellement disponibles,
+    avec taille estimée. Liste vide si pas de 'formats' (ex: entrées de playlist à plat)."""
+    if not video_info:
+        return []
+    formats = video_info.get("formats", []) or []
+    heights: Dict[int, int] = {}
+    for f in formats:
+        h = f.get("height")
+        if not h:
+            continue
+        size = f.get("filesize") or f.get("filesize_approx") or 0
+        if h not in heights or size > heights[h]:
+            heights[h] = size
+    result = []
+    for h in sorted(heights.keys(), reverse=True):
+        label = f"{h}p"
+        if heights[h]:
+            label += f" (~{fmt_bytes(heights[h])})"
+        result.append((h, label))
+    return result
+
+def get_available_audio_languages(video_info: dict) -> List[str]:
+    """Retourne les codes de langue audio disponibles à partir des formats
+    (seulement pour les vidéos simples — les playlists à plat n'ont pas 'formats')."""
+    if not video_info:
+        return []
+    formats = video_info.get("formats", []) or []
+    langs = set()
+    for f in formats:
+        if f.get("vcodec") not in (None, "none"):
+            continue
+        lang = f.get("language")
+        if lang:
+            langs.add(lang)
+    return sorted(langs)
+
+def build_audio_format_selector(preferred_langs: List[str], base: str = "bestaudio") -> str:
+    """Construit un sélecteur yt-dlp avec priorité de langue + repli automatique."""
+    parts = []
+    for lang in preferred_langs:
+        lang = (lang or "").strip()
+        if not lang or lang.lower() == "original":
+            continue
+        parts.append(f"{base}[language^={lang}]")
+    parts.append(base)
+    return "/".join(parts)
