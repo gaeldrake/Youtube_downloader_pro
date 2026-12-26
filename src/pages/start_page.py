@@ -1,6 +1,6 @@
 from typing import Optional
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLineEdit, QTextEdit, QVBoxLayout, QWidget
 
 from ..link_queue import link_queue
@@ -11,6 +11,8 @@ from ..utils import validate_url
 
 
 class StartPage(QWidget):
+    open_float_requested = Signal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self._url_entry: Optional[QLineEdit] = None
@@ -29,17 +31,23 @@ class StartPage(QWidget):
         icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         c_layout.addWidget(icon_lbl)
 
-        title = make_label("Paste a YouTube Link", obj_name="page_title")
+        title = make_label("Quick Download", obj_name="page_title")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         c_layout.addWidget(title)
 
         sub = make_label(
-            "Supports single videos, Shorts, Live streams, and full Playlists.\n"
-            "Paste a URL and hit Enter, drag-and-drop links on this window, "
-            "or use auto-clipboard detection.",
+            "Open the floating download window to quickly paste and download videos.\n"
+            "URLs copied to the clipboard are detected automatically. You can also\n"
+            "paste a link here, drag-and-drop links, or use batch import.",
             color=T("text2"))
         sub.setAlignment(Qt.AlignmentFlag.AlignCenter); sub.setWordWrap(True)
         c_layout.addWidget(sub)
+        open_float_btn = make_btn(
+            "Open Download Window", "btn_primary",
+            callback=lambda _checked=False: self.open_float_requested.emit(),
+        )
+        open_float_btn.setFixedHeight(44)
+        c_layout.addWidget(open_float_btn)
         c_layout.addSpacing(8)
 
         url_row = QHBoxLayout()

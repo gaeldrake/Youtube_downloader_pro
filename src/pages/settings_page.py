@@ -68,7 +68,7 @@ class SettingsPage(QWidget):
         self.theme_combo = QComboBox()
         for key, t in THEMES.items():
             self.theme_combo.addItem(t["name"], key)
-        cur = settings.get("theme", "midnight")
+        cur = settings.get("theme", "obsidian")
         idx = list(THEMES.keys()).index(cur) if cur in THEMES else 0
         self.theme_combo.setCurrentIndex(idx)
         tl.addWidget(self.theme_combo); tl.addStretch()

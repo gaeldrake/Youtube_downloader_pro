@@ -52,6 +52,10 @@ class PendingPage(QWidget):
 
         clear_btn = make_btn("✕  Clear Tab", "btn_secondary", callback=self._clear_tab)
         clear_btn.setFixedHeight(36); tab_row.addWidget(clear_btn)
+        refresh_btn = make_btn(
+            "↻", "btn_icon", callback=lambda _checked=False: self.refresh())
+        refresh_btn.setToolTip("Refresh (F5)")
+        refresh_btn.setFixedSize(36, 36); tab_row.addWidget(refresh_btn)
         layout.addLayout(tab_row)
 
         self.list_container = QWidget()

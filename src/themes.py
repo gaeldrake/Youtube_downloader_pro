@@ -13,13 +13,14 @@ THEMES = {
     },
     "obsidian": {
         "name": "Obsidian",
-        "bg0": "#0a0a0a", "bg1": "#111111", "bg2": "#1a1a1a",
-        "bg3": "#242424", "bg4": "#2e2e2e",
-        "accent": "#e63946", "accent2": "#ff6b6b",
+        # Palette aligned with the supplied reference design.
+        "bg0": "#0a0a0a", "bg1": "#0d0d0d", "bg2": "#141414",
+        "bg3": "#1a1a1a", "bg4": "#2a2a2a",
+        "accent": "#e63946", "accent2": "#ff4757",
         "success": "#00cc66", "warning": "#ffaa00",
         "error": "#ff3333", "info": "#4a90d9",
-        "text0": "#ffffff", "text1": "#cccccc",
-        "text2": "#888888", "text3": "#444444",
+        "text0": "#ffffff", "text1": "#b3b3b3",
+        "text2": "#666666", "text3": "#444444",
         "border": "#2a2a2a",
         "video": "#e63946", "audio": "#4a90d9", "playlist": "#a855f7",
     },
@@ -262,6 +263,9 @@ QMessageBox {{ background: {t['bg2']}; }}
 }}
 #float_win {{
     background-color: {t['bg1']}; border: 1.5px solid {t['border']}; border-radius: 14px;
+}}
+#quick_header {{
+    background-color: {t['bg1']}; border-bottom: 1px solid {t['border']};
 }}
 #shortcut_overlay {{
     background-color: {t['bg2']}; border: 1.5px solid {t['border']}; border-radius: 14px;

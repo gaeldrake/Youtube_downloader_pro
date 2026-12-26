@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 
 from ..download_manager import DLItem, download_manager
 from ..themes import T
-from ..ui_helpers import empty_state, make_btn, make_label, pill, scroll_area, sep
+from ..ui_helpers import CircularProgress, empty_state, make_btn, make_label, pill, scroll_area, sep
 from ..utils import fmt_bytes, fmt_elapsed
 
 
@@ -45,6 +45,11 @@ class QueuePage(QWidget):
         ]:
             b = make_btn(txt, obj, callback=cb); b.setFixedHeight(36); btn_row.addWidget(b)
         btn_row.addStretch()
+        refresh_btn = make_btn(
+            "↻", "btn_icon", callback=lambda _checked=False: self.refresh())
+        refresh_btn.setToolTip("Refresh (F5)")
+        refresh_btn.setFixedSize(36, 36)
+        btn_row.addWidget(refresh_btn)
         layout.addLayout(btn_row)
 
         self.list_container = QWidget()
@@ -111,6 +116,18 @@ class QueuePage(QWidget):
         main.setContentsMargins(16, 12, 16, 12); main.setSpacing(8)
 
         top = QHBoxLayout()
+        progress = CircularProgress(size=38)
+        progress_color = {
+            "downloading": T("accent"), "processing": T("warning"),
+            "paused": T("warning"), "completed": T("success"),
+            "failed": T("error"), "cancelled": T("error"),
+        }.get(item.status, T("text3"))
+        progress.set_color(progress_color)
+        progress_value = (100 if item.status in ("processing", "completed")
+                          else item.progress if item.status in ("downloading", "paused")
+                          else 0)
+        progress.set_progress(progress_value)
+        top.addWidget(progress)
         title = item.title[:60] + ("…" if len(item.title) > 60 else "")
         top.addWidget(make_label(title, bold=True)); top.addStretch()
 

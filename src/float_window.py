@@ -2,7 +2,7 @@ import uuid
 from pathlib import Path
 from typing import List, Optional
 
-from PySide6.QtCore import Qt, QPoint, QRect, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, Qt, QPoint, QRect, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QBrush, QColor, QDesktopServices, QDragEnterEvent, QDropEvent, QIcon,
     QKeySequence, QPainter, QPen, QPixmap, QShortcut,
@@ -19,8 +19,11 @@ from .app_utils import check_deno, check_ffmpeg, install_hint_deno
 from .dialogs.playlist_dialog import PlaylistDialog
 from .dialogs.shortcut_overlay import ShortcutOverlay
 from .download_manager import DLItem, download_manager
-from .link_queue import LinkItem, link_queue
+from .link_queue import LinkItem, LinkStatus, link_queue
 from .pages import HistoryPage, PendingPage, QueuePage, SettingsPage, StartPage
+from .quick_window_pages import (
+    QuickBatchContent, QuickCategoryContent, QuickMainContent, QuickOptionsContent,
+)
 from .settings_history import build_config, settings
 from .themes import T, build_stylesheet
 from .ui_helpers import make_btn, make_label, sep
@@ -45,10 +48,12 @@ class _MiniContent(_FloatContent):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 12, 16, 12); layout.setSpacing(8)
 
-        hdr = QHBoxLayout()
+        header = QFrame()
+        header.setObjectName("quick_header")
+        hdr = QHBoxLayout(header)
         hdr.addWidget(make_label("📥 YT DOWNLOADER PRO", bold=True, color=T("text2")))
         hdr.addStretch()
-        layout.addLayout(hdr)
+        layout.addWidget(header)
 
         self._url_edit = QLineEdit()
         self._url_edit.setObjectName("url_bar")
@@ -99,14 +104,19 @@ class _VideoContent(_FloatContent):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 14); layout.setSpacing(10)
 
-        hdr = QHBoxLayout()
+        header = QFrame()
+        header.setObjectName("quick_header")
+        hdr = QHBoxLayout(header)
         status_color = T("playlist") if self._item.is_playlist else T("success")
         status_text  = "📋 PLAYLIST" if self._item.is_playlist else "▶ VIDEO READY"
         hdr.addWidget(make_label(status_text, bold=True, color=status_color))
         hdr.addStretch()
-        close_btn = make_btn("✕", "btn_icon", callback=self.collapse_requested.emit)
+        close_btn = make_btn(
+            "✕", "btn_icon",
+            callback=lambda _checked=False: self.collapse_requested.emit(),
+        )
         close_btn.setFixedSize(24, 24); hdr.addWidget(close_btn)
-        layout.addLayout(hdr)
+        layout.addWidget(header)
 
         info_card = QFrame(); info_card.setObjectName("card")
         info_layout = QVBoxLayout(info_card)
@@ -278,13 +288,18 @@ class _DownloadsContent(_FloatContent):
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(8)
 
-        hdr = QHBoxLayout()
+        header = QFrame()
+        header.setObjectName("quick_header")
+        hdr = QHBoxLayout(header)
         hdr.addWidget(make_label("⬇ DOWNLOADS IN PROGRESS", bold=True, size=11, color=T("accent")))
         hdr.addStretch()
-        close_btn = make_btn("✕", "btn_icon", callback=lambda: self.parent()._switch_to_mini())
+        close_btn = make_btn(
+            "✕", "btn_icon",
+            callback=lambda _checked=False: self.parent()._switch_to_mini(),
+        )
         close_btn.setFixedSize(24, 24)
         hdr.addWidget(close_btn)
-        layout.addLayout(hdr)
+        layout.addWidget(header)
 
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
@@ -368,11 +383,17 @@ class FloatWindow(QWidget):
         self.setAcceptDrops(True)
         self._main_ref       = parent
         self._drag_pos       = QPoint()
+        self._dragging       = False
         self._last_clip      = ""
         self._current_link: Optional[LinkItem] = None
         self._content_widget: Optional[QWidget] = None
         self._mode = "mini"
+        self._current_category: Optional[str] = None
+        self._batch_primary: Optional[LinkItem] = None
+        self._batch_config: dict = {}
         self._pending_next = False
+        self._toast_window = None
+        self._toast_timer = None
 
         self._root_layout = QVBoxLayout(self)
         self._root_layout.setContentsMargins(4, 4, 4, 4)
@@ -381,8 +402,13 @@ class FloatWindow(QWidget):
         self._show_video_signal.connect(self._do_show_video,
                                         Qt.ConnectionType.QueuedConnection)
 
-        # Détection presse-papiers par signal (plus de polling)
+        # Keep the signal-based detection and a polling fallback. The latter
+        # also works on window systems where clipboard change signals are
+        # not delivered while another application owns the clipboard.
         QApplication.clipboard().dataChanged.connect(self._on_clipboard_changed)
+        self._clipboard_timer = QTimer(self)
+        self._clipboard_timer.timeout.connect(self._on_clipboard_changed)
+        self._clipboard_timer.start(800)
 
         link_queue.updated.connect(self._on_queue_update,
                                    Qt.ConnectionType.QueuedConnection)
@@ -392,7 +418,10 @@ class FloatWindow(QWidget):
         self._switch_to_mini()
 
         screen = QApplication.primaryScreen().availableGeometry()
-        self.move(screen.right() - self.sizeHint().width() - 20, screen.top() + 60)
+        self.move(
+            screen.center().x() - self.sizeHint().width() // 2,
+            screen.top() + 60,
+        )
 
     def dragEnterEvent(self, event: QDragEnterEvent):
         if event.mimeData().hasText() or event.mimeData().hasUrls():
@@ -413,21 +442,33 @@ class FloatWindow(QWidget):
     def _on_dl_update(self):
         if self._mode == "downloads" and isinstance(self._content_widget, _DownloadsContent):
             self._content_widget.refresh()
-            self.adjustSize()
-            self.setFixedSize(self.sizeHint())
-        elif self._mode == "mini" and isinstance(self._content_widget, _MiniContent):
+            self._resize_to_content()
+        elif self._mode == "mini":
+            if isinstance(self._content_widget, QuickMainContent):
+                self._content_widget.refresh()
             self._update_mini_status()
 
     def _update_mini_status(self):
-        # This status label only exists on the mini panel, not on the video or
-        # downloads panels.
-        if not isinstance(self._content_widget, _MiniContent):
+        # The status label exists on both mini implementations, but not on
+        # the options, category, batch, or downloads panels.
+        if not hasattr(self._content_widget, "_set_status"):
             return
         active = download_manager.stats()["active"]
         if active > 0:
             self._content_widget._set_status(f"⬇️ {active} téléchargement(s) en cours", T("info"))
         else:
             self._content_widget._set_status("", T("text2"))
+
+    def _resize_to_content(self):
+        self.adjustSize()
+        hint = self.sizeHint()
+        panel_width = {
+            "mini": 420, "category": 420, "options": 450, "batch": 430,
+        }.get(self._mode)
+        if panel_width is None:
+            self.setFixedSize(hint)
+        else:
+            self.setFixedSize(panel_width, hint.height())
 
     def _replace_content(self, new_widget: QWidget):
         if self._content_widget is not None:
@@ -437,32 +478,60 @@ class FloatWindow(QWidget):
             self._content_widget = None
         self._content_widget = new_widget
         self._root_layout.addWidget(new_widget)
+        for header in new_widget.findChildren(QFrame):
+            if header.objectName() != "quick_header":
+                continue
+            for widget in [header, *header.findChildren(QWidget)]:
+                if isinstance(widget, QPushButton):
+                    continue
+                widget.setProperty("_quick_drag_handle", True)
+                widget.installEventFilter(self)
         new_widget.show()
         self.setMinimumSize(0, 0)
         self.setMaximumSize(16777215, 16777215)
-        self.adjustSize()
-        self.setFixedSize(self.sizeHint())
+        self._resize_to_content()
 
     def _switch_to_mini(self):
         self._mode = "mini"
         self._current_link = None
-        panel = _MiniContent()
+        self._current_category = None
+        self._batch_primary = None
+        self._batch_config = {}
+        panel = QuickMainContent(queue=link_queue)
         panel.url_submitted.connect(self._on_url_submitted)
+        panel.category_requested.connect(self._show_category)
+        panel.main_requested.connect(self._show_main_app)
+        panel.close_requested.connect(self.hide)
+        panel.downloads_requested.connect(self._switch_to_downloads)
         self._replace_content(panel)
-        self._show_next_available()
 
     def _switch_to_downloads(self):
         self._mode = "downloads"
+        self._current_link = None
+        self._current_category = None
+        self._batch_primary = None
+        self._batch_config = {}
         panel = _DownloadsContent(self)
         self._replace_content(panel)
 
     def _do_show_video(self, item: LinkItem):
+        # Delayed clipboard/queue callbacks must not override another view.
         if self._current_link is not None or self._mode != "mini":
             return
+        self._show_options(item)
+
+    def _show_options(self, item: LinkItem):
         self._current_link = item
-        panel = _VideoContent(item)
+        others = [link for link in link_queue.get_available()
+                  if link.video_id != item.video_id]
+        panel = QuickOptionsContent(item, other_count=len(others))
         panel.download_requested.connect(self._on_download_requested)
-        panel.collapse_requested.connect(self._collapse)
+        panel.batch_requested.connect(self._on_batch_requested)
+        panel.playlist_requested.connect(self._open_playlist_dialog)
+        panel.back_requested.connect(lambda: self._show_category("available"))
+        panel.main_requested.connect(self._show_main_app)
+        panel.close_requested.connect(self.hide)
+        self._mode = "options"
         self._replace_content(panel)
         if not self.isVisible():
             self.show()
@@ -471,10 +540,22 @@ class FloatWindow(QWidget):
         link_queue.add(url)
 
     def _on_queue_update(self):
-        if self._mode == "mini" and self._current_link is None and not self._pending_next:
-            self._show_next_available()
+        if self._mode == "mini":
+            if isinstance(self._content_widget, QuickMainContent):
+                self._content_widget.refresh()
+            self._update_mini_status()
+        elif self._mode == "category":
+            self._refresh_category()
+        elif self._mode == "options" and isinstance(self._content_widget, QuickOptionsContent):
+            self._content_widget.set_other_count(len([
+                link for link in link_queue.get_available()
+                if self._current_link is None
+                or link.video_id != self._current_link.video_id
+            ]))
 
     def _show_next_available(self):
+        # Kept for callers of the former automatic-open behavior. The
+        # reference-style mini window instead exposes category buttons.
         if self._pending_next:
             return
         available = link_queue.get_available()
@@ -484,36 +565,251 @@ class FloatWindow(QWidget):
 
         def show_next():
             self._pending_next = False
-            # The panel may have changed while the timer was pending.
             if self._mode == "mini" and self._current_link is None:
                 self._show_video_signal.emit(available[0])
 
         QTimer.singleShot(50, show_next)
 
-    def _on_download_requested(self, config: dict):
-        item = self._current_link
-        if not item:
-            return
+    @staticmethod
+    def _freeze_config(config: dict) -> dict:
         overrides = {
             key: value for key, value in config.items()
             if key not in {"type", "quality", "format"}
         }
-        # The incoming config is already complete. Rebuilding it from only a
-        # few fields used to discard playlist and per-download options.
-        frozen_config = build_config(
+        return build_config(
             config.get("type", "video"), quality=config.get("quality"),
             fmt=config.get("format"), **overrides,
         )
+
+    def _enqueue_link(self, item: LinkItem, config: dict, notify: bool = True,
+                      remove_from_queue: bool = True):
+        title = item.title or item.video_id or item.url
         dl = DLItem(
-            id=str(uuid.uuid4()), url=item.url, title=item.title,
-            config=frozen_config, save_path=settings.get("download_path"),
+            id=str(uuid.uuid4()), url=item.url, title=title,
+            config=self._freeze_config(config), save_path=settings.get("download_path"),
             is_playlist=item.is_playlist,
         )
         download_manager.enqueue(dl)
-        link_queue.remove(item.video_id)
-        # Leave the video panel instead of leaving a stale panel with no
-        # current link. Switching to mini also offers the next ready link.
+        if remove_from_queue:
+            link_queue.remove(item.video_id)
+        if notify:
+            self._toast(f"↓  {title[:32]}")
+        return dl
+
+    def _on_download_requested(self, config: dict):
+        item = self._current_link
+        if not item:
+            return
+        self._enqueue_link(item, config)
+        self._current_link = None
         self._switch_to_mini()
+
+    def _on_batch_requested(self, config: dict):
+        primary = self._current_link
+        if not primary:
+            return
+        others = [link for link in link_queue.get_available()
+                  if link.video_id != primary.video_id]
+        if not others:
+            self._on_download_requested(config)
+            return
+        self._batch_primary = primary
+        self._batch_config = dict(config)
+        panel = QuickBatchContent(primary, others, config)
+        panel.apply_requested.connect(self._on_batch_apply)
+        panel.only_requested.connect(self._on_batch_only)
+        panel.back_requested.connect(self._on_batch_back)
+        panel.main_requested.connect(self._show_main_app)
+        panel.close_requested.connect(self.hide)
+        self._mode = "batch"
+        self._replace_content(panel)
+
+    def _clear_batch(self):
+        self._batch_primary = None
+        self._batch_config = {}
+        self._current_link = None
+
+    def _on_batch_apply(self, selected: list):
+        primary = self._batch_primary
+        config = self._batch_config
+        if not primary:
+            return
+        items = [primary] + list(selected)
+        seen = set()
+        count = 0
+        for item in items:
+            if item.video_id in seen:
+                continue
+            seen.add(item.video_id)
+            self._enqueue_link(item, config, notify=False)
+            count += 1
+        self._clear_batch()
+        self._toast(f"↓  {count} download(s) added")
+        if link_queue.get_available():
+            self._show_category("available")
+        else:
+            self._switch_to_mini()
+
+    def _on_batch_only(self):
+        primary = self._batch_primary
+        config = self._batch_config
+        if not primary:
+            return
+        self._enqueue_link(primary, config)
+        self._clear_batch()
+        if link_queue.get_available():
+            self._show_category("available")
+        else:
+            self._switch_to_mini()
+
+    def _on_batch_back(self):
+        primary = self._batch_primary
+        self._batch_primary = None
+        self._batch_config = {}
+        self._current_link = None
+        if primary is not None:
+            self._show_options(primary)
+        else:
+            self._switch_to_mini()
+
+    def _category_items(self, category: str) -> list:
+        if category == "available":
+            return link_queue.get_available()
+        if category == "pending":
+            return [item for item in link_queue.get_all()
+                    if item.status in (LinkStatus.PENDING, LinkStatus.PROCESSING)]
+        return link_queue.get_failed()
+
+    def _show_category(self, category: str):
+        if category not in ("available", "pending", "failed"):
+            return
+        self._mode = "category"
+        self._current_category = category
+        self._current_link = None
+        self._batch_primary = None
+        self._batch_config = {}
+        panel = QuickCategoryContent(category, self._category_items(category))
+        panel.select_requested.connect(self._select_category_item)
+        panel.retry_requested.connect(link_queue.retry)
+        panel.remove_requested.connect(link_queue.remove)
+        panel.back_requested.connect(self._switch_to_mini)
+        panel.main_requested.connect(self._show_main_app)
+        panel.close_requested.connect(self.hide)
+        self._replace_content(panel)
+
+    def _refresh_category(self):
+        if self._mode != "category" or not isinstance(self._content_widget, QuickCategoryContent):
+            return
+        self._content_widget.set_items(self._category_items(self._current_category))
+        self._resize_to_content()
+
+    def _select_category_item(self, item: LinkItem):
+        self._current_link = None
+        self._show_options(item)
+
+    def _open_playlist_dialog(self, item: LinkItem):
+        dialog = PlaylistDialog(item, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        config = dialog.get_config()
+        selected = config.pop("selected_indices", [])
+        entries = item.playlist_entries
+        if not selected:
+            return
+        if len(selected) == len(entries):
+            self._enqueue_link(item, config, notify=False)
+            count = 1
+        else:
+            count = 0
+            for index in selected:
+                if index < 0 or index >= len(entries):
+                    continue
+                entry = entries[index]
+                entry_id = entry.get("id") or ""
+                url = entry.get("url") or (
+                    f"https://youtube.com/watch?v={entry_id}" if entry_id else ""
+                )
+                if url.startswith("/"):
+                    url = "https://www.youtube.com" + url
+                if not validate_url(url):
+                    continue
+                sub_item = LinkItem(
+                    url=url, video_id=entry_id or str(uuid.uuid4()),
+                    title=entry.get("title") or "Unknown",
+                )
+                self._enqueue_link(
+                    sub_item, config, notify=False, remove_from_queue=False,
+                )
+                count += 1
+            if count == 0:
+                self._toast("No valid playlist entries selected", T("error"))
+                return
+            link_queue.remove(item.video_id)
+        self._current_link = None
+        self._toast(f"↓  {count} download(s) added")
+        self._switch_to_mini()
+
+    def _show_main_app(self):
+        if self._main_ref is not None:
+            self._main_ref.show()
+            self._main_ref.raise_()
+            self._main_ref.activateWindow()
+
+    def _dismiss_toast(self, toast):
+        # An old timer callback must not cancel the timer of a newer toast.
+        if toast is None or self._toast_window is not toast:
+            return
+        if self._toast_timer is not None:
+            self._toast_timer.stop()
+            self._toast_timer = None
+        self._toast_window = None
+        toast.close()
+        toast.deleteLater()
+
+    def _toast(self, text: str, color: Optional[str] = None):
+        if self._toast_timer is not None:
+            self._toast_timer.stop()
+        if self._toast_window is not None:
+            self._dismiss_toast(self._toast_window)
+        toast = QFrame(
+            None,
+            Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint,
+        )
+        toast.setObjectName("float_win")
+        toast.setFixedSize(260, 38)
+        layout = QHBoxLayout(toast)
+        layout.setContentsMargins(10, 6, 10, 6)
+        label = make_label(text, bold=True, color="white")
+        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(label)
+        toast.setStyleSheet(f"background:{color or T('success')}; border-radius:7px;")
+        geometry = self.frameGeometry()
+        toast.move(
+            geometry.x() + (geometry.width() - toast.width()) // 2,
+            geometry.y() + geometry.height() + 6,
+        )
+        self._toast_window = toast
+        self._toast_timer = QTimer(self)
+        self._toast_timer.setSingleShot(True)
+        self._toast_timer.timeout.connect(
+            lambda current=toast: self._dismiss_toast(current)
+        )
+        toast.show()
+        self._toast_timer.start(1800)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        timer = getattr(self, "_clipboard_timer", None)
+        if timer is not None and not timer.isActive():
+            timer.start(800)
+
+    def closeEvent(self, event):
+        if self._toast_window is not None:
+            self._dismiss_toast(self._toast_window)
+        if hasattr(self, "_clipboard_timer"):
+            self._clipboard_timer.stop()
+        super().closeEvent(event)
 
     def _collapse(self):
         self._current_link = None
@@ -535,15 +831,38 @@ class FloatWindow(QWidget):
             if vid and not self.isVisible():
                 self.show()
 
+    def eventFilter(self, watched, event):
+        is_drag_handle = (
+            watched.objectName() == "quick_header"
+            or bool(watched.property("_quick_drag_handle"))
+        )
+        if is_drag_handle:
+            if (event.type() == QEvent.Type.MouseButtonPress
+                    and event.button() == Qt.MouseButton.LeftButton):
+                self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+                self._dragging = True
+                return True
+            if event.type() == QEvent.Type.MouseMove and self._dragging:
+                self.move(event.globalPosition().toPoint() - self._drag_pos)
+                return True
+            if event.type() == QEvent.Type.MouseButtonRelease:
+                self._dragging = False
+        return False
+
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
             self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            self._dragging = True
             event.accept()
 
     def mouseMoveEvent(self, event):
-        if event.buttons() == Qt.MouseButton.LeftButton and not self._drag_pos.isNull():
+        if event.buttons() == Qt.MouseButton.LeftButton and self._dragging:
             self.move(event.globalPosition().toPoint() - self._drag_pos)
             event.accept()
+
+    def mouseReleaseEvent(self, event):
+        self._dragging = False
+        event.accept()
 
 # ═══════════════════════════════════════════════════════════════════════════════
 #  MAIN WINDOW
@@ -553,7 +872,7 @@ class FloatWindow(QWidget):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        _themes.CURRENT_THEME = settings.get("theme", "midnight")
+        _themes.CURRENT_THEME = settings.get("theme", "obsidian")
         self.setWindowTitle("YouTube Downloader Pro")
         self.setMinimumSize(880, 600)
         self.resize(1080, 700)
@@ -660,6 +979,7 @@ class MainWindow(QMainWindow):
             "history":  HistoryPage(),
             "settings": settings_page,
         }
+        self._pages["start"].open_float_requested.connect(self._open_float_window)
         for page in self._pages.values():
             self._stack.addWidget(page)
 
@@ -688,6 +1008,12 @@ class MainWindow(QMainWindow):
         float_btn = make_btn("🪟  Float Window", "btn_secondary", callback=self._toggle_float)
         float_btn.setFixedHeight(36)
         sb_layout.addWidget(float_btn)
+
+        health_btn = make_btn(
+            "✓  Health Check", "btn_secondary",
+            callback=lambda _checked=False: self._show_health_check(),)
+        health_btn.setFixedHeight(36)
+        sb_layout.addWidget(health_btn)
 
         help_btn = make_btn("❓  Keyboard Shortcuts", "btn_secondary",
                             callback=self._show_shortcuts)
@@ -824,11 +1150,34 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
+    def _show_health_check(self):
+        from .startup_check import HealthCheckDialog
+
+        dialog = HealthCheckDialog(
+            self, launch_callback=self._focus_main_window, auto_launch=False)
+        self._health_check_dialog = dialog
+        dialog.exec()
+        self._health_check_dialog = None
+
+    def _focus_main_window(self):
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def _open_float_window(self):
+        float_win = getattr(self, "_float_win", None)
+        if float_win is None:
+            return
+        float_win.show()
+        float_win.raise_()
+        float_win.activateWindow()
+
     def _toggle_float(self):
-        if self._float_win.isVisible():
-            self._float_win.hide()
+        float_win = getattr(self, "_float_win", None)
+        if float_win is not None and float_win.isVisible():
+            float_win.hide()
         else:
-            self._float_win.show()
+            self._open_float_window()
 
     def _setup_tray(self):
         if not QSystemTrayIcon.isSystemTrayAvailable():
