@@ -126,7 +126,7 @@ L’interface est entièrement construite avec **PySide6**. YouTube, Facebook et
 
 ### Logiciels
 
-- **Python** : Python **3.11** est recommandé ; le fichier `requirements.txt` a été généré avec Python **3.11.0**.
+- **Python** : Python **3.11** est recommandé.
 - **pip** pour installer les dépendances Python.
 - **FFmpeg et ffprobe** dans le `PATH` pour le fusionnement des flux, la conversion audio et certaines métadonnées/miniatures.
 - **Deno** est recommandé pour améliorer la compatibilité avec certains téléchargements YouTube ; l’application affiche un avertissement si son absence peut faire échouer certains téléchargements.
@@ -139,14 +139,9 @@ Les dépendances sont déclarées dans [`requirements.txt`](requirements.txt) :
 
 - `PySide6`
 - `yt_dlp`
+- `instaloader` — uniquement utilisé pour le bouton **Instagram profile…** ou l’option CLI `--instagram-profile`
 
-`instaloader` est facultatif et uniquement nécessaire pour le bouton **Instagram profile…** ou l’option CLI `--instagram-profile` :
-
-```bash
-python -m pip install instaloader
-```
-
-FFmpeg, ffprobe et Deno sont des outils système distincts : ils ne sont pas installés par `requirements.txt`.
+`instaloader` figure dans la liste complète de `requirements.txt`, mais la fonctionnalité de profil reste optionnelle et la bibliothèque n’est chargée qu’au moment de son utilisation. FFmpeg, ffprobe et Deno sont des outils système distincts : ils ne sont pas installés par `requirements.txt`.
 
 ---
 
