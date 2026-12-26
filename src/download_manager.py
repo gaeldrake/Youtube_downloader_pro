@@ -14,12 +14,13 @@ import yt_dlp
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from .app_utils import atomic_write_json, check_disk_space, get_app_data_dir
+from .media_processing import MediaProcessingError, apply_post_processing
 from .pinterest import PinterestEngine, PinterestCancelled, PinterestPaused
 from .settings_history import history, pinterest_settings, settings
 from .utils import (
-    _cleanup_partials, _is_retryable, _parse_timecode, _friendly_error,
-    build_audio_format_selector, extract_pinterest_id, fmt_bytes, get_download_dir,
-    is_pinterest_url,
+    DEFAULT_USER_AGENT, _cleanup_partials, _is_retryable, _parse_timecode,
+    _friendly_error, build_audio_format_selector, extract_facebook_id, extract_pinterest_id,
+    fmt_bytes, get_download_dir, is_facebook_url, is_pinterest_url,
 )
 
 
@@ -36,6 +37,9 @@ def _dict_to_dlitem(d: dict) -> "DLItem":
     config = d.get("config") or {}
     if not isinstance(config, dict):
         config = {}
+    if is_facebook_url(d.get("url", "")):
+        config = dict(config)
+        config.setdefault("source", "facebook")
     return DLItem(
         id=d.get("id") or str(uuid.uuid4()),
         url=d["url"], title=d.get("title", "") or "",
@@ -125,6 +129,18 @@ class DownloadWorker:
         if is_pinterest_url(item.url) or item.config.get("source") == "pinterest":
             return self._do_pinterest_download()
 
+        # Facebook uses the same yt-dlp pipeline as YouTube.  Keep the source
+        # explicit so persisted jobs and history redownloads remain recognizable.
+        facebook = is_facebook_url(item.url) or item.config.get("source") == "facebook"
+        if facebook:
+            item.config = dict(item.config)
+            item.config["source"] = "facebook"
+            if not item.config.get("user_agent"):
+                item.config["user_agent"] = DEFAULT_USER_AGENT
+            facebook_id = item.config.get("facebook_id") or extract_facebook_id(item.url)
+            if facebook_id:
+                item.config["facebook_id"] = str(facebook_id)
+
         if not check_disk_space(item.save_path):
             return False, "Insufficient disk space (less than 500 MB free)", 0, ""
 
@@ -151,10 +167,14 @@ class DownloadWorker:
         embed_subs      = cfg.get("embed_subs", False)
         convert_srt     = cfg.get("convert_subs_srt", True)
         embed_thumb     = cfg.get("embed_thumb", True)
+        write_thumb     = cfg.get("write_thumbnail", False)
+        embed_metadata  = cfg.get("embed_metadata", True)
         sponsorblock    = cfg.get("sponsorblock", False)
         sb_categories   = cfg.get("sponsorblock_categories") or ["sponsor", "selfpromo", "interaction"]
         pref_pl_folder  = cfg.get("prefer_playlist_folder", True)
         cookies_browser = cfg.get("cookies_browser", "")
+        cookie_file     = cfg.get("cookie_file", "")
+        user_agent      = cfg.get("user_agent", "")
         use_archive     = cfg.get("use_archive", False)
         pl_start        = cfg.get("playlist_start", 1)
         pl_max          = cfg.get("playlist_max", 0)
@@ -191,7 +211,7 @@ class DownloadWorker:
             "fragment_retries":              10,
             "concurrent_fragment_downloads": 4,
             "writethumbnail":                False,
-            "noplaylist":                    not is_playlist,
+            "noplaylist":                    not is_playlist or facebook,
             "windowsfilenames":              True,
             "overwrites":                    False,
         }
@@ -203,6 +223,13 @@ class DownloadWorker:
 
         if cookies_browser:
             opts["cookiesfrombrowser"] = (cookies_browser,)
+        elif cookie_file:
+            opts["cookiefile"] = cookie_file
+        if user_agent:
+            opts["http_headers"] = {
+                "User-Agent": user_agent,
+                "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.7",
+            }
 
         if use_archive:
             opts["download_archive"] = str(Path(item.save_path) / ".downloaded_archive.txt")
@@ -215,6 +242,8 @@ class DownloadWorker:
 
         if write_desc:
             opts["writedescription"] = True
+        if write_thumb:
+            opts["writethumbnail"] = True
 
         if clip_start or clip_end:
             start_s = _parse_timecode(clip_start) or 0
@@ -273,7 +302,8 @@ class DownloadWorker:
             opts["format_sort"]         = ["res", "vcodec:h264", "acodec:m4a"]
             opts["merge_output_format"] = fmt
             if embed_thumb and fmt in ("mp4", "mkv", "mov"):
-                pp.append({"key": "FFmpegMetadata", "add_chapters": embed_chapters, "add_metadata": True})
+                if embed_metadata or embed_chapters:
+                    pp.append({"key": "FFmpegMetadata", "add_chapters": embed_chapters, "add_metadata": True})
                 pp.append({"key": "EmbedThumbnail"})
                 opts["writethumbnail"] = True
             elif embed_chapters:
@@ -288,10 +318,11 @@ class DownloadWorker:
                 info = ydl.extract_info(item.url, download=True)
                 if not info:
                     return False, "No video information returned", 0, ""
-                filesize = info.get("filesize") or info.get("filesize_approx") or 0
-                rd = info.get("requested_downloads") or []
-                if rd and rd[0].get("filepath"):
-                    final_path = rd[0]["filepath"]
+                filesize, final_path, post_error = self._finalize_yt_dlp_result(
+                    info, ydl, cfg,
+                )
+                if post_error:
+                    return False, post_error, filesize, final_path
             return True, "", filesize, final_path
         except yt_dlp.utils.DownloadError as e:
             msg = str(e)
@@ -305,14 +336,84 @@ class DownloadWorker:
                         info = ydl2.extract_info(item.url, download=True)
                         if not info:
                             return False, "No video information returned", 0, ""
-                        filesize = info.get("filesize") or info.get("filesize_approx") or 0
-                        rd = info.get("requested_downloads") or []
-                        if rd and rd[0].get("filepath"):
-                            final_path = rd[0]["filepath"]
+                        filesize, final_path, post_error = self._finalize_yt_dlp_result(
+                            info, ydl2, cfg,
+                        )
+                        if post_error:
+                            return False, post_error, filesize, final_path
                     return True, "", filesize, final_path
                 except Exception as e2:
                     return False, _friendly_error(str(e2)), 0, ""
             return False, _friendly_error(msg), 0, ""
+
+    def _finalize_yt_dlp_result(self, info: dict, ydl, cfg: dict):
+        """Return ``(filesize, final_path, error)`` for a yt-dlp download."""
+        item = self.item
+        if not item.title:
+            item.title = info.get("title") or item.title
+        item.config["duration"] = info.get("duration") or item.config.get("duration", 0)
+        item.config["thumbnail"] = info.get("thumbnail") or item.config.get("thumbnail", "")
+        if info.get("id"):
+            item.config["media_id"] = str(info["id"])
+
+        requested_files = [
+            download["filepath"] for download in info.get("requested_downloads") or []
+            if download.get("filepath")
+        ]
+        prepared_files = []
+        try:
+            prepared = ydl.prepare_filename(info)
+            if prepared:
+                base = Path(prepared)
+                extensions = (
+                    [cfg.get("format", "mp3")] if cfg.get("type") == "audio"
+                    else ["mp4", "mkv", "webm", "mov", "avi"]
+                )
+                prepared_files = [prepared] + [
+                    str(base.with_suffix("." + ext.lstrip("."))) for ext in extensions
+                ]
+        except Exception:
+            pass
+        candidates = list(dict.fromkeys(prepared_files + requested_files))
+        existing = [Path(path) for path in candidates if path and Path(path).is_file()]
+        expected_extension = str(cfg.get("format", "")).lower().lstrip(".")
+        matching = [
+            path for path in existing
+            if expected_extension and path.suffix.lower().lstrip(".") == expected_extension
+        ]
+        # Prefer the requested container, then the newest produced file.  This
+        # handles yt-dlp versions that leave the source and extracted audio in
+        # the same directory.
+        pool = matching or existing
+        final_path = str(max(pool, key=lambda path: path.stat().st_mtime)) if pool else ""
+        if not final_path and requested_files:
+            final_path = requested_files[0]
+        elif not final_path and candidates:
+            final_path = candidates[0]
+        requested_processing = cfg.get("type") != "audio" and any(cfg.get(key) for key in (
+            "trim_start", "trim_end", "compress", "watermark_text", "convert_to",
+        ))
+        if requested_processing and (not final_path or not Path(final_path).is_file()):
+            return 0, "", "Downloaded file not found for FFmpeg post-processing"
+        reported_size = info.get("filesize") or info.get("filesize_approx") or 0
+        if final_path and Path(final_path).is_file():
+            if requested_processing:
+                try:
+                    final_path = apply_post_processing(
+                        final_path, cfg, cancel_flag=lambda: self._cancelled,
+                    )
+                except MediaProcessingError as exc:
+                    return 0, final_path, str(exc)
+                except Exception as exc:
+                    return 0, final_path, _friendly_error(str(exc))
+            try:
+                actual_size = Path(final_path).stat().st_size
+                filesize = actual_size if requested_processing else (reported_size or actual_size)
+            except OSError:
+                filesize = reported_size
+        else:
+            filesize = reported_size
+        return filesize, final_path, ""
 
     def _pinterest_progress(self, downloaded, total, speed, eta):
         pct = (downloaded / total * 100) if total else 0
@@ -596,6 +697,11 @@ class DownloadManager(QObject):
             "source":      cfg.get("source", "youtube"),
             "media_type":  cfg.get("media_type", cfg.get("type", "video")),
             "pin_id":      cfg.get("pin_id", ""),
+            "facebook_id": cfg.get(
+                "facebook_id",
+                cfg.get("media_id", "") if cfg.get("source") == "facebook" else "",
+            ),
+            "duration":    cfg.get("duration", ""),
             "final_path":  final_path,
             "error":       error if not ok else "",
         })
@@ -618,7 +724,15 @@ class DownloadManager(QObject):
                     worker.cancel()
 
     def enqueue(self, item: DLItem):
-        if is_pinterest_url(item.url):
+        if is_facebook_url(item.url) or item.config.get("source") == "facebook":
+            if not re.match(r'^https?://', item.url, re.I):
+                item.url = "https://" + item.url.strip()
+            item.config = dict(item.config)
+            item.config["source"] = "facebook"
+            facebook_id = item.config.get("facebook_id") or extract_facebook_id(item.url)
+            if facebook_id:
+                item.config["facebook_id"] = str(facebook_id)
+        elif is_pinterest_url(item.url):
             if not re.match(r'^https?://', item.url, re.I):
                 item.url = "https://" + item.url.strip()
             item.config = dict(item.config)

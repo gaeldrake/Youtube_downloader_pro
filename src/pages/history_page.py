@@ -2,7 +2,8 @@ import uuid
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QComboBox, QFrame, QHBoxLayout, QLineEdit, QMessageBox, QVBoxLayout, QWidget,
+    QComboBox, QFileDialog, QFrame, QHBoxLayout, QLineEdit, QMessageBox,
+    QVBoxLayout, QWidget,
 )
 
 from ..download_manager import DLItem, download_manager
@@ -27,6 +28,8 @@ class HistoryPage(QWidget):
         hdr.addStretch()
         self.total_lbl = make_label("", color=T("text2"))
         hdr.addWidget(self.total_lbl)
+        export_btn = make_btn("Export CSV", "btn_secondary", callback=self._export_csv)
+        export_btn.setFixedHeight(36); hdr.addWidget(export_btn)
         clear_btn = make_btn("Clear All", "btn_danger", callback=self._clear)
         clear_btn.setFixedHeight(36); hdr.addWidget(clear_btn)
         layout.addLayout(hdr)
@@ -111,6 +114,8 @@ class HistoryPage(QWidget):
         meta = f"{str(display_type).upper()}  ·  {entry.get('quality','')}  ·  {entry.get('format','').upper()}"
         if entry.get("source") == "pinterest":
             meta += "  ·  PINTEREST"
+        elif entry.get("source") == "facebook":
+            meta += "  ·  FACEBOOK"
         if (entry.get("media_type") == "image"
                 and str(display_type).lower() != "image"):
             meta += "  ·  IMAGE"
@@ -156,6 +161,10 @@ class HistoryPage(QWidget):
             cfg["media_type"] = entry["media_type"]
         if entry.get("pin_id"):
             cfg["pin_id"] = entry["pin_id"]
+        if entry.get("facebook_id"):
+            cfg["facebook_id"] = entry["facebook_id"]
+        if entry.get("duration"):
+            cfg["duration"] = entry["duration"]
         dl_item = DLItem(
             id=str(uuid.uuid4()), url=url, title=entry.get("title", "Unknown"),
             config=cfg, save_path=settings.get("download_path"),
@@ -163,6 +172,17 @@ class HistoryPage(QWidget):
         )
         download_manager.enqueue(dl_item)
         QMessageBox.information(self, "Queued", "Added back to the download queue.")
+
+    def _export_csv(self):
+        filepath, _ = QFileDialog.getSaveFileName(
+            self, "Export Download History", "download_history.csv", "CSV (*.csv)",
+        )
+        if not filepath:
+            return
+        if history.export_csv(filepath):
+            QMessageBox.information(self, "Export CSV", f"History exported to:\n{filepath}")
+        else:
+            QMessageBox.warning(self, "Export CSV", "The history could not be exported.")
 
     def _clear(self):
         if QMessageBox.question(

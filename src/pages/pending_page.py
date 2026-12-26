@@ -14,7 +14,8 @@ from ..settings_history import config_for_link, settings
 from ..themes import T
 from ..ui_helpers import empty_state, make_btn, make_label, pill, scroll_area, sep
 from ..utils import (
-    fmt_dur, fmt_elapsed, fmt_views, get_available_audio_languages, is_pinterest_url,
+    fmt_dur, fmt_elapsed, fmt_views, get_available_audio_languages, is_facebook_url,
+    is_pinterest_url,
 )
 
 
@@ -103,7 +104,7 @@ class PendingPage(QWidget):
         if not items:
             msgs = {
                 "available":  ("🔗", "No media ready",
-                               "Paste a YouTube or Pinterest URL on the Start page to begin"),
+                               "Paste a YouTube, Pinterest or Facebook URL on the Start page to begin"),
                 "processing": ("⟳", "No links are being processed",
                                "Add a URL on the Start page"),
                 "failed":     ("✕", "No failed links",
@@ -143,6 +144,7 @@ class PendingPage(QWidget):
 
         meta_parts = []
         pinterest = is_pinterest_url(item.url)
+        facebook = is_facebook_url(item.url)
         media_type = (item.video_info or {}).get("media_type", "")
         if item.is_playlist:
             meta_parts.append(
@@ -153,6 +155,8 @@ class PendingPage(QWidget):
                 meta_parts.append("🖼 Image")
             elif pinterest:
                 meta_parts.append("📌 Pinterest video")
+            elif facebook:
+                meta_parts.append("🎬 Facebook video")
             if item.duration: meta_parts.append(fmt_dur(item.duration))
             if item.views:    meta_parts.append(f"{fmt_views(item.views)} views")
             if item.channel:  meta_parts.append(item.channel[:30])
@@ -177,8 +181,9 @@ class PendingPage(QWidget):
         if item.is_playlist:
             row.addWidget(pill("BOARD" if pinterest else "PLAYLIST", "playlist"))
         elif item.status == LinkStatus.AVAILABLE:
-            label = "IMAGE" if media_type == "image" else ("PINTEREST" if pinterest else "READY")
-            row.addWidget(pill(label, "info" if pinterest else "success"))
+            label = ("IMAGE" if media_type == "image" else
+                     "PINTEREST" if pinterest else "FACEBOOK" if facebook else "READY")
+            row.addWidget(pill(label, "info" if pinterest or facebook else "success"))
 
         if item.status == LinkStatus.AVAILABLE:
             if item.is_playlist:

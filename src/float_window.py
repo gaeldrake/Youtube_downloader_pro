@@ -58,7 +58,7 @@ class _MiniContent(_FloatContent):
 
         self._url_edit = QLineEdit()
         self._url_edit.setObjectName("url_bar")
-        self._url_edit.setPlaceholderText("Paste a YouTube or Pinterest URL and press Enter…")
+        self._url_edit.setPlaceholderText("Paste a YouTube, Pinterest or Facebook URL and press Enter…")
         self._url_edit.setFixedHeight(40)
         self._url_edit.returnPressed.connect(self._submit)
         layout.addWidget(self._url_edit)
@@ -76,7 +76,7 @@ class _MiniContent(_FloatContent):
             self._set_status("✓ Added", T("success"))
             self.url_submitted.emit(url)
         else:
-            self._set_status("⚠ Not a valid YouTube or Pinterest URL", T("warning"))
+            self._set_status("⚠ Not a valid YouTube, Pinterest or Facebook URL", T("warning"))
 
     def _set_status(self, msg: str, color: str):
         self._status.setText(msg); self._status.setStyleSheet(f"color: {color};")

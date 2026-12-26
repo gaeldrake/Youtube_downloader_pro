@@ -1,5 +1,11 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
+"""Application entry point.
+
+CLI arguments are handled before importing PySide6 so metadata/history commands
+also work on machines where the graphical dependencies are not installed.
+"""
+
 import subprocess
 import sys
 
@@ -11,17 +17,9 @@ def _ensure_pyside6():
         print("Installing PySide6…")
         try:
             subprocess.check_call([sys.executable, "-m", "pip", "install", "-U", "PySide6"])
-        except Exception as e:
-            print(f"FATAL: could not install PySide6: {e}")
-            sys.exit(1)
-
-
-_ensure_pyside6()
-
-from PySide6.QtCore import QLockFile
-from PySide6.QtWidgets import QApplication, QMessageBox, QProgressDialog
-
-from src.app_utils import _excepthook, get_app_data_dir, setup_logging
+        except Exception as exc:
+            print(f"FATAL: could not install PySide6: {exc}")
+            raise SystemExit(1) from exc
 
 
 def _ensure_ytdlp():
@@ -30,6 +28,8 @@ def _ensure_ytdlp():
         return
     except ImportError:
         pass
+
+    from PySide6.QtWidgets import QApplication, QProgressDialog, QMessageBox
 
     app = QApplication.instance() or QApplication(sys.argv)
     dlg = QProgressDialog("Installing yt-dlp (first-time setup)…", None, 0, 0)
@@ -40,19 +40,26 @@ def _ensure_ytdlp():
     app.processEvents()
     try:
         subprocess.check_call([sys.executable, "-m", "pip", "install", "-U", "yt-dlp[default]"])
-    except Exception as e:
+    except Exception as exc:
         dlg.close()
         QMessageBox.critical(
             None,
             "Missing Dependency",
             "Failed to install yt-dlp.\n\nPlease install manually:\n"
-            f"pip install yt-dlp[default]\n\nError: {e}",
+            f"pip install yt-dlp[default]\n\nError: {exc}",
         )
-        sys.exit(1)
+        raise SystemExit(1) from exc
     dlg.close()
 
 
-def main():
+def _run_gui() -> int:
+    _ensure_pyside6()
+
+    from PySide6.QtCore import QLockFile
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    from src.app_utils import _excepthook, get_app_data_dir, setup_logging
+
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("YouTube Downloader Pro")
     app.setOrganizationName("YTDLPro")
@@ -63,10 +70,11 @@ def main():
         # Optional standalone startup checker.  A successful launch continues
         # through the normal dependency, single-instance and MainWindow setup.
         from src.startup_check import HealthCheckDialog
+
         checker = HealthCheckDialog(auto_launch=True)
         checker.exec()
         if not checker.launch_requested:
-            return
+            return 0
 
     _ensure_ytdlp()
 
@@ -82,14 +90,25 @@ def main():
             "Already Running",
             "YouTube Downloader Pro is already running.\nCheck your system tray.",
         )
-        sys.exit(0)
+        return 0
 
     win = MainWindow()
     win.show()
-    exit_code = app.exec()
-    lock.unlock()
-    sys.exit(exit_code)
+    try:
+        return app.exec()
+    finally:
+        lock.unlock()
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    # With no arguments the desktop application remains the default.  Any
+    # explicit argument other than the two GUI switches is a CLI request.
+    if args and "--gui" not in args and "--health-check" not in args:
+        from src.cli import main as cli_main
+        return cli_main(args)
+    return _run_gui()
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
