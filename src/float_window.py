@@ -419,6 +419,10 @@ class FloatWindow(QWidget):
             self._update_mini_status()
 
     def _update_mini_status(self):
+        # This status label only exists on the mini panel, not on the video or
+        # downloads panels.
+        if not isinstance(self._content_widget, _MiniContent):
+            return
         active = download_manager.stats()["active"]
         if active > 0:
             self._content_widget._set_status(f"⬇️ {active} téléchargement(s) en cours", T("info"))
@@ -473,21 +477,32 @@ class FloatWindow(QWidget):
     def _show_next_available(self):
         if self._pending_next:
             return
-        self._pending_next = True
         available = link_queue.get_available()
-        if available and self._current_link is None and self._mode == "mini":
-            QTimer.singleShot(50, lambda: self._show_video_signal.emit(available[0]))
-        self._pending_next = False
+        if not available or self._current_link is not None or self._mode != "mini":
+            return
+        self._pending_next = True
+
+        def show_next():
+            self._pending_next = False
+            # The panel may have changed while the timer was pending.
+            if self._mode == "mini" and self._current_link is None:
+                self._show_video_signal.emit(available[0])
+
+        QTimer.singleShot(50, show_next)
 
     def _on_download_requested(self, config: dict):
         item = self._current_link
         if not item:
             return
+        overrides = {
+            key: value for key, value in config.items()
+            if key not in {"type", "quality", "format"}
+        }
+        # The incoming config is already complete. Rebuilding it from only a
+        # few fields used to discard playlist and per-download options.
         frozen_config = build_config(
-            config["type"], quality=config.get("quality"), fmt=config.get("format"),
-            audio_lang=config.get("audio_lang", ""),
-            clip_start=config.get("clip_start", ""),
-            clip_end=config.get("clip_end", ""),
+            config.get("type", "video"), quality=config.get("quality"),
+            fmt=config.get("format"), **overrides,
         )
         dl = DLItem(
             id=str(uuid.uuid4()), url=item.url, title=item.title,
@@ -496,9 +511,9 @@ class FloatWindow(QWidget):
         )
         download_manager.enqueue(dl)
         link_queue.remove(item.video_id)
-        self._current_link = None
-        QTimer.singleShot(100, self._on_queue_update)
-        self._update_mini_status()
+        # Leave the video panel instead of leaving a stale panel with no
+        # current link. Switching to mini also offers the next ready link.
+        self._switch_to_mini()
 
     def _collapse(self):
         self._current_link = None
@@ -739,11 +754,12 @@ class MainWindow(QMainWindow):
 
     def _confirm_cancel_all(self):
         st = download_manager.stats()
-        if st["active"] == 0 and st["pending"] == 0:
+        total = st["active"] + st["pending"] + st["paused"]
+        if total == 0:
             return
         if QMessageBox.question(
                 self, "Cancel All Downloads",
-                f"Cancel {st['active']} active and {st['pending']} pending downloads?",
+                f"Cancel {total} queued, paused, or active downloads?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
         ) == QMessageBox.StandardButton.Yes:
             download_manager.cancel_all()
@@ -791,10 +807,15 @@ class MainWindow(QMainWindow):
                 self.dl_status.setText(f"Downloads: {ds['active']} active")
                 self.dl_status.setStyleSheet(f"color: {T('accent')};")
                 nav_text = f"  ⬇️  Download Queue ({ds['active']})"
-            elif ds["pending"] > 0:
-                self.dl_status.setText(f"Downloads: {ds['pending']} queued")
+            elif ds["pending"] > 0 or ds["paused"] > 0:
+                states = []
+                if ds["pending"]:
+                    states.append(f"{ds['pending']} queued")
+                if ds["paused"]:
+                    states.append(f"{ds['paused']} paused")
+                self.dl_status.setText("Downloads: " + ", ".join(states))
                 self.dl_status.setStyleSheet(f"color: {T('warning')};")
-                nav_text = f"  ⬇️  Download Queue ({ds['pending']})"
+                nav_text = f"  ⬇️  Download Queue ({ds['pending'] + ds['paused']})"
             else:
                 self.dl_status.setText("Downloads: Ready")
                 self.dl_status.setStyleSheet(f"color: {T('success')};")
@@ -835,14 +856,15 @@ class MainWindow(QMainWindow):
 
     def _on_exit(self):
         st = download_manager.stats()
-        if st["active"] > 0:
+        total = st["active"] + st["pending"] + st["paused"]
+        if total > 0:
             ans = QMessageBox.question(
                 self, "Exit",
-                f"{st['active']} download(s) in progress. Exit anyway?",
+                f"{total} download(s) queued, paused, or in progress. Exit anyway?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
             if ans != QMessageBox.StandardButton.Yes:
                 return
-        download_manager.cancel_all()
+        download_manager.shutdown()
         if hasattr(self, "_float_win"):
             self._float_win.close()
             self._float_win.deleteLater()

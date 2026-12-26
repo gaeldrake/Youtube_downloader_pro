@@ -243,9 +243,13 @@ class PendingPage(QWidget):
                 self._download_item(item)
 
     def _clear_tab(self):
+        if self._current_tab == "processing":
+            # Processing includes both queued and actively fetching links.
+            for status in (LinkStatus.PENDING, LinkStatus.PROCESSING):
+                link_queue.clear_by_status(status)
+            return
         mapping = {
-            "available":  LinkStatus.AVAILABLE,
-            "processing": LinkStatus.PENDING,
-            "failed":     LinkStatus.FAILED,
+            "available": LinkStatus.AVAILABLE,
+            "failed":    LinkStatus.FAILED,
         }
         link_queue.clear_by_status(mapping[self._current_tab])
