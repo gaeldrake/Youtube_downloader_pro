@@ -14,10 +14,12 @@ import yt_dlp
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from .app_utils import atomic_write_json, check_disk_space, get_app_data_dir
-from .settings_history import history, settings
+from .pinterest import PinterestEngine, PinterestCancelled, PinterestPaused
+from .settings_history import history, pinterest_settings, settings
 from .utils import (
     _cleanup_partials, _is_retryable, _parse_timecode, _friendly_error,
-    build_audio_format_selector, fmt_bytes, get_download_dir,
+    build_audio_format_selector, extract_pinterest_id, fmt_bytes, get_download_dir,
+    is_pinterest_url,
 )
 
 
@@ -105,7 +107,12 @@ class DownloadWorker:
                 # to complete a paused/resumed item, but not a cancelled one.
                 if self.item.status not in ("paused", "pending"):
                     ok = False
-                    _cleanup_partials(self.item.save_path)
+                    is_pinterest = (
+                        is_pinterest_url(self.item.url)
+                        or self.item.config.get("source") == "pinterest"
+                    )
+                    if not is_pinterest:
+                        _cleanup_partials(self.item.save_path)
                 if not ok:
                     err_msg = "Cancelled by user"
             self._push_done(ok, err_msg, filesize, final_path)
@@ -114,6 +121,9 @@ class DownloadWorker:
         item = self.item
         if self._cancelled:
             return False, "Cancelled by user", 0, ""
+
+        if is_pinterest_url(item.url) or item.config.get("source") == "pinterest":
+            return self._do_pinterest_download()
 
         if not check_disk_space(item.save_path):
             return False, "Insufficient disk space (less than 500 MB free)", 0, ""
@@ -303,6 +313,72 @@ class DownloadWorker:
                 except Exception as e2:
                     return False, _friendly_error(str(e2)), 0, ""
             return False, _friendly_error(msg), 0, ""
+
+    def _pinterest_progress(self, downloaded, total, speed, eta):
+        pct = (downloaded / total * 100) if total else 0
+        speed_text = f"{fmt_bytes(speed)}/s" if speed else ""
+        eta_text = f"{int(eta) // 60}:{int(eta) % 60:02d}" if eta else ""
+        self._push_progress(pct, speed_text, eta_text, total or downloaded)
+
+    def _do_pinterest_download(self):
+        item = self.item
+        if not check_disk_space(item.save_path):
+            return False, "Insufficient disk space (less than 500 MB free)", 0, ""
+        engine_config = dict(item.config)
+        engine_config["output_dir"] = item.save_path
+        engine_config["proxy"] = (
+            engine_config.get("proxy_url") or engine_config.get("proxy")
+            or settings.get("proxy_url", "")
+        )
+        engine_config["rate_limit"] = engine_config.get("rate_limit_kbps", 0)
+        for key, value in pinterest_settings().items():
+            engine_config.setdefault(key, value)
+        engine = PinterestEngine(engine_config)
+        cached_data = item.config.get("pinterest_data")
+        cached_info = None
+        if cached_data:
+            cached_id = (
+                item.config.get("pin_id") or extract_pinterest_id(item.url)
+                or (cached_data.get("metadata") or {}).get("pin_id")
+            )
+            if cached_id:
+                cached_info = {
+                    "id": str(cached_id),
+                    "title": item.title,
+                    "pinterest": cached_data,
+                    "media_type": item.config.get("media_type", "video"),
+                }
+            else:
+                # A short pin.it URL must be resolved once so its canonical
+                # numeric pin ID is used for naming and duplicate detection.
+                cached_data = None
+        try:
+            result = engine.download_pin(
+                item.url,
+                item.save_path,
+                progress_callback=self._pinterest_progress,
+                cancel_flag=lambda: self._cancelled,
+                cached_info=cached_info,
+            )
+        except PinterestCancelled:
+            return False, "Cancelled by user", 0, ""
+        except PinterestPaused:
+            return False, "Paused by user", 0, ""
+        except Exception as exc:
+            return False, _friendly_error(str(exc)), 0, ""
+        finally:
+            if item.status == "cancelled":
+                cleanup = getattr(engine, "cleanup_partials", None)
+                if callable(cleanup):
+                    cleanup()
+        if result.get("pin_id"):
+            item.config["pin_id"] = result["pin_id"]
+        item.config["media_type"] = result.get(
+            "media_type", item.config.get("media_type", "video"))
+        if result.get("format"):
+            item.config["format"] = result["format"]
+        return True, "", result.get("filesize", 0), result.get("final_path", "")
+
 
 class DownloadManager(QObject):
     updated = Signal()
@@ -517,6 +593,10 @@ class DownloadManager(QObject):
             "status":      "completed" if ok else "failed",
             "filesize":    filesize,
             "is_playlist": item.is_playlist,
+            "source":      cfg.get("source", "youtube"),
+            "media_type":  cfg.get("media_type", cfg.get("type", "video")),
+            "pin_id":      cfg.get("pin_id", ""),
+            "final_path":  final_path,
             "error":       error if not ok else "",
         })
 
@@ -538,6 +618,17 @@ class DownloadManager(QObject):
                     worker.cancel()
 
     def enqueue(self, item: DLItem):
+        if is_pinterest_url(item.url):
+            if not re.match(r'^https?://', item.url, re.I):
+                item.url = "https://" + item.url.strip()
+            item.config = dict(item.config)
+            item.config["source"] = "pinterest"
+            item.config.setdefault("media_type", item.config.get("type", "video"))
+            for key, value in pinterest_settings().items():
+                item.config.setdefault(key, value)
+            pin_id = item.config.get("pin_id") or extract_pinterest_id(item.url)
+            if pin_id:
+                item.config["pin_id"] = str(pin_id)
         with self._lock:
             self._pending.append(item)
         self._dispatch()

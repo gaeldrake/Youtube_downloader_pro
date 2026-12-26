@@ -20,7 +20,7 @@ from .ui_helpers import empty_state, make_btn, make_label, sep
 from .utils import (
     AUDIO_FORMATS, AUDIO_QUALITIES, VIDEO_FORMATS, VIDEO_QUALITIES,
     fmt_dur, fmt_views, get_available_audio_languages,
-    get_available_video_qualities, validate_url,
+    get_available_video_qualities, is_pinterest_url, validate_url,
 )
 
 
@@ -91,7 +91,7 @@ class QuickMainContent(QFrame):
         layout.setContentsMargins(4, 4, 4, 8)
         layout.setSpacing(8)
         layout.addWidget(_header(
-            "YT DOWNLOADER",
+            "DOWNLOADER PRO",
             main_callback=self.main_requested.emit,
             close_callback=self.close_requested.emit,
             downloads_callback=self.downloads_requested.emit,
@@ -99,7 +99,7 @@ class QuickMainContent(QFrame):
 
         self._url_edit = QLineEdit()
         self._url_edit.setObjectName("url_bar")
-        self._url_edit.setPlaceholderText("Paste YouTube URL and press Enter…")
+        self._url_edit.setPlaceholderText("Paste a YouTube or Pinterest URL and press Enter…")
         self._url_edit.setFixedHeight(38)
         self._url_edit.returnPressed.connect(self._submit)
         layout.addWidget(self._url_edit)
@@ -132,7 +132,7 @@ class QuickMainContent(QFrame):
         if not url:
             return
         if not validate_url(url):
-            self._set_status("⚠ Not a valid YouTube URL", T("warning"))
+            self._set_status("⚠ Not a valid YouTube or Pinterest URL", T("warning"))
             return
         self._url_edit.clear()
         self._set_status("✓ Added to the queue", T("success"))
@@ -208,7 +208,7 @@ class QuickCategoryContent(QFrame):
         _clear_layout(self.list_layout)
         if not items:
             messages = {
-                "available": ("✓", "No available videos", "Copy a YouTube URL to add one"),
+                "available": ("✓", "No available media", "Copy a YouTube or Pinterest URL to add one"),
                 "pending": ("⟳", "No links being processed", ""),
                 "failed": ("✕", "No failed links", ""),
             }
@@ -247,8 +247,15 @@ class QuickCategoryContent(QFrame):
             title_label.setText(title[:31] + "…")
         info.addWidget(title_label)
         if item.status == LinkStatus.AVAILABLE:
-            meta = f"{fmt_dur(item.duration)}  |  {fmt_views(item.views)} views"
-            if item.channel:
+            if item.is_playlist and is_pinterest_url(item.url):
+                meta = f"📋 Board  |  {item.playlist_count} pins"
+            elif (item.video_info or {}).get("media_type") == "image":
+                meta = "🖼 Image"
+            elif is_pinterest_url(item.url):
+                meta = "📌 Pinterest video"
+            else:
+                meta = f"{fmt_dur(item.duration)}  |  {fmt_views(item.views)} views"
+            if item.channel and not (item.is_playlist and is_pinterest_url(item.url)):
                 meta += f"  |  {item.channel[:24]}"
             info.addWidget(make_label(meta, color=T("text3")))
         elif item.status == LinkStatus.FAILED:
@@ -259,7 +266,7 @@ class QuickCategoryContent(QFrame):
             error_label.setWordWrap(True)
             info.addWidget(error_label)
         elif item.status == LinkStatus.PROCESSING:
-            info.addWidget(make_label("Checking video information…", color=T("warning")))
+            info.addWidget(make_label("Checking media information…", color=T("warning")))
         else:
             info.addWidget(make_label("Waiting in queue…", color=T("text3")))
         row.addLayout(info, 1)
@@ -455,6 +462,143 @@ class QuickOptionsContent(QFrame):
         self._request(build_config(dl_type, quality=quality, fmt=fmt, **overrides))
 
 
+class PinterestOptionsContent(QFrame):
+    """Options for a resolved Pinterest pin, including image-only pins."""
+
+    download_requested = Signal(dict)
+    batch_requested = Signal(dict)
+    playlist_requested = Signal(object)
+    back_requested = Signal()
+    main_requested = Signal()
+    close_requested = Signal()
+
+    def __init__(self, item: LinkItem, other_count: int = 0, parent=None):
+        super().__init__(parent)
+        self.item = item
+        self.other_count = max(0, int(other_count or 0))
+        self.setObjectName("float_win")
+        self._build()
+
+    def _build(self):
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(4, 4, 4, 10)
+        layout.setSpacing(8)
+        layout.addWidget(_header(
+            "PINTEREST OPTIONS",
+            back_callback=self.back_requested.emit,
+            main_callback=self.main_requested.emit,
+            close_callback=self.close_requested.emit,
+        ))
+
+        video_info = self.item.video_info or {}
+        data = video_info.get("pinterest", {}) or {}
+        videos = data.get("videos", []) or []
+        images = data.get("images", []) or []
+        media_type = video_info.get("media_type", "")
+        info = QFrame()
+        info.setObjectName("card")
+        info_layout = QVBoxLayout(info)
+        info_layout.setContentsMargins(12, 10, 12, 10)
+        title = self.item.title or "Pinterest pin"
+        title_label = make_label(title[:70] + ("…" if len(title) > 70 else ""), bold=True)
+        title_label.setWordWrap(True)
+        info_layout.addWidget(title_label)
+        meta = "📌 Pinterest"
+        if self.item.is_playlist or video_info.get("entries"):
+            meta += f"  ·  Board ({self.item.playlist_count} pins)"
+        elif media_type == "image" or (not videos and images):
+            meta += "  ·  Image"
+        elif videos:
+            meta += f"  ·  Video ({len(videos)} quality option(s))"
+        if self.item.channel:
+            meta += f"  ·  {self.item.channel[:28]}"
+        info_layout.addWidget(make_label(meta, color=T("text3")))
+        layout.addWidget(info)
+
+        if self.item.is_playlist or video_info.get("entries"):
+            layout.addWidget(make_label(
+                f"{self.item.playlist_count} public pins found. Select the pins to download.",
+                color=T("text3")))
+            board_button = make_btn(
+                "Select & Download Pins", "btn_primary",
+                callback=lambda _checked=False: self.playlist_requested.emit(self.item))
+            board_button.setFixedHeight(40)
+            layout.addWidget(board_button)
+            return
+
+        if videos:
+            layout.addWidget(make_label("VIDEO", "section_label"))
+            self.video_quality = QComboBox()
+            self.video_quality.addItems([*VIDEO_QUALITIES, "Worst Available"])
+            self.video_quality.setCurrentText(settings.get("video_quality"))
+            self.video_format = QComboBox()
+            self.video_format.addItems([*VIDEO_FORMATS, "GIF"])
+            self.video_format.setCurrentText(settings.get("video_format"))
+            video_row = QHBoxLayout()
+            video_row.addWidget(self.video_quality, 1)
+            video_row.addWidget(self.video_format)
+            video_button = make_btn(
+                "Download Video", "btn_primary", callback=lambda _checked=False: self._video())
+            video_button.setFixedHeight(34)
+            video_row.addWidget(video_button)
+            layout.addLayout(video_row)
+
+            layout.addWidget(make_label("AUDIO", "section_label"))
+            self.audio_quality = QComboBox()
+            self.audio_quality.addItems(AUDIO_QUALITIES)
+            self.audio_quality.setCurrentText(settings.get("audio_quality"))
+            self.audio_format = QComboBox()
+            self.audio_format.addItems(AUDIO_FORMATS)
+            self.audio_format.setCurrentText(settings.get("audio_format"))
+            audio_row = QHBoxLayout()
+            audio_row.addWidget(self.audio_quality, 1)
+            audio_row.addWidget(self.audio_format)
+            audio_button = make_btn(
+                "Audio Only", "btn_secondary", callback=lambda _checked=False: self._audio())
+            audio_button.setFixedHeight(34)
+            audio_row.addWidget(audio_button)
+            layout.addLayout(audio_row)
+
+        if images:
+            image_button = make_btn(
+                "Download Image", "btn_secondary", callback=lambda _checked=False: self._image())
+            image_button.setFixedHeight(38)
+            layout.addWidget(image_button)
+        if not videos and not images:
+            layout.addWidget(make_label("No public media was found for this pin.", color=T("error")))
+
+        self._other_label = make_label("", color=T("text3"))
+        self._other_label.setWordWrap(True)
+        layout.addWidget(self._other_label)
+        self.set_other_count(self.other_count)
+
+    def set_other_count(self, count: int):
+        self.other_count = max(0, int(count or 0))
+        if hasattr(self, "_other_label"):
+            self._other_label.setVisible(self.other_count > 0)
+            self._other_label.setText(
+                f"{self.other_count} other available item(s) can be selected in the next step.")
+
+    def _request(self, config: dict):
+        if self.other_count:
+            self.batch_requested.emit(config)
+        else:
+            self.download_requested.emit(config)
+
+    def _video(self):
+        self._request(build_config(
+            "video", quality=self.video_quality.currentText(),
+            fmt=self.video_format.currentText().lower()))
+
+    def _audio(self):
+        self._request(build_config(
+            "audio", quality=self.audio_quality.currentText(),
+            fmt=self.audio_format.currentText().lower()))
+
+    def _image(self):
+        self._request(build_config("image"))
+
+
 class QuickBatchContent(QFrame):
     apply_requested = Signal(list)
     only_requested = Signal()
@@ -472,8 +616,9 @@ class QuickBatchContent(QFrame):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 4, 4, 10)
         layout.setSpacing(8)
+        pinterest_batch = is_pinterest_url(primary.url)
         layout.addWidget(_header(
-            "APPLY TO MORE VIDEOS?",
+            "APPLY TO MORE MEDIA?" if pinterest_batch else "APPLY TO MORE VIDEOS?",
             back_callback=self.back_requested.emit,
             main_callback=self.main_requested.emit,
             close_callback=self.close_requested.emit,
@@ -491,10 +636,13 @@ class QuickBatchContent(QFrame):
         summary_layout.addWidget(make_label(
             f"{(config.get('type') or 'video').upper()}  ·  {config.get('quality') or ''}  ·  "
             f"{(config.get('format') or '').upper()}",
-            color=T("video") if (config.get("type") or "video") == "video" else T("audio"),
+            color=(T("video") if (config.get("type") or "video") == "video"
+                   else T("audio") if config.get("type") == "audio" else T("info")),
         ))
         layout.addWidget(summary)
         layout.addWidget(make_label(
+            "Select other compatible media to download with these same settings:"
+            if pinterest_batch else
             "Select other available videos to download with these same settings:",
             color=T("text2"),
         ))

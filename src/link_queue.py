@@ -1,3 +1,4 @@
+import hashlib
 import re
 import threading
 import uuid
@@ -11,10 +12,11 @@ from typing import Dict, List, Optional
 import yt_dlp
 from PySide6.QtCore import QObject, QTimer, Signal
 
+from .pinterest import fetch_pinterest_info
 from .settings_history import settings
 from .utils import (
-    _flatten_entries, _friendly_error, extract_video_id, is_playlist_url,
-    validate_url,
+    _flatten_entries, _friendly_error, extract_pinterest_id, extract_video_id,
+    is_pinterest_board_url, is_pinterest_url, is_playlist_url, validate_url,
 )
 
 
@@ -130,7 +132,10 @@ class LinkQueue(QObject):
                     ]
             else:
                 item.status = LinkStatus.FAILED
-                item.error  = error or "Unable to fetch video information"
+                item.error  = error or (
+                    "Unable to fetch media information" if is_pinterest_url(item.url)
+                    else "Unable to fetch video information"
+                )
             item.started_at = None
             self._dispatch_nolock()
 
@@ -186,22 +191,30 @@ class LinkQueue(QObject):
         info_result = {}
         error_msg   = ""
         try:
-            pl_start = settings.get("playlist_start", 1)
-            pl_max   = settings.get("playlist_max", 0)
-            opts = {
-                "quiet":          True,
-                "no_warnings":    True,
-                "socket_timeout": 20,
-                "extract_flat":   "in_playlist",
-                "noplaylist":     False,
-                "playliststart":  pl_start,
-            }
-            if pl_max > 0:
-                opts["playlistend"] = pl_start + pl_max - 1
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info_result = ydl.extract_info(url, download=False) or {}
+            if is_pinterest_url(url):
+                info_result = fetch_pinterest_info(url, {
+                    "proxy": settings.get("proxy_url", ""),
+                    "timeout": settings.get("pinterest_timeout", 30),
+                    "pinterest_board_limit": settings.get("pinterest_board_limit", 100),
+                }) or {}
+            else:
+                pl_start = settings.get("playlist_start", 1)
+                pl_max   = settings.get("playlist_max", 0)
+                opts = {
+                    "quiet":          True,
+                    "no_warnings":    True,
+                    "socket_timeout": 20,
+                    "extract_flat":   "in_playlist",
+                    "noplaylist":     False,
+                    "playliststart":  pl_start,
+                }
+                if pl_max > 0:
+                    opts["playlistend"] = pl_start + pl_max - 1
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    info_result = ydl.extract_info(url, download=False) or {}
             if not info_result:
-                error_msg = "No video information returned"
+                error_msg = ("No media information returned" if is_pinterest_url(url)
+                             else "No video information returned")
             else:
                 success = True
         except Exception as e:
@@ -214,9 +227,17 @@ class LinkQueue(QObject):
         url = url.strip()
         if not validate_url(url):
             return None
-        vid_id = extract_video_id(url) or re.sub(r'[^\w-]', '_', url)[-40:]
-        if not vid_id:
-            vid_id = str(uuid.uuid4())[:12]
+        if is_pinterest_url(url) and not re.match(r'^https?://', url, re.I):
+            url = "https://" + url
+        if is_pinterest_url(url):
+            pin_id = extract_pinterest_id(url)
+            prefix = "pinterest_board" if is_pinterest_board_url(url) else "pinterest"
+            identity = pin_id or hashlib.sha1(url.encode("utf-8")).hexdigest()[:16]
+            vid_id = f"{prefix}_{identity}"
+        else:
+            vid_id = extract_video_id(url) or re.sub(r'[^\w-]', '_', url)[-40:]
+            if not vid_id:
+                vid_id = str(uuid.uuid4())[:12]
         with self._lock:
             if vid_id in self._links:
                 existing = self._links[vid_id]

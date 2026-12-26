@@ -148,6 +148,10 @@ class QueuePage(QWidget):
             top.addWidget(pill(
                 f"PLAYLIST {item.playlist_index}/{item.playlist_total}"
                 if item.playlist_total else "PLAYLIST", "playlist"))
+        if item.config.get("source") == "pinterest":
+            top.addWidget(pill("PINTEREST", "info"))
+        if item.config.get("media_type") == "image":
+            top.addWidget(pill("IMAGE", "info"))
 
         if item.status == "downloading":
             pause_btn = make_btn("⏸", "btn_icon",
@@ -215,8 +219,11 @@ class QueuePage(QWidget):
             if item.filesize:
                 info_row.addWidget(make_label(f"✓ Saved  {fmt_bytes(item.filesize)}", color=T("success")))
             cfg = item.config
+            display_type = cfg.get("type", "video")
+            if display_type == "auto":
+                display_type = cfg.get("media_type", "auto")
             info_row.addWidget(make_label(
-                f"{cfg.get('type','').upper()}  {cfg.get('quality','')}  {cfg.get('format','').upper()}",
+                f"{str(display_type).upper()}  {cfg.get('quality','')}  {str(cfg.get('format','')).upper()}",
                 color=T("text2")))
             info_row.addStretch()
             open_btn = make_btn("📂 Folder", "btn_secondary",

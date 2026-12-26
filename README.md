@@ -1,6 +1,6 @@
 # YouTube Downloader Pro
 
-**YouTube Downloader Pro** est une application de bureau moderne pour télécharger des vidéos et de l’audio YouTube avec **PySide6**, **yt-dlp** et une interface graphique soignée.
+**YouTube Downloader Pro** est une application de bureau moderne pour télécharger des vidéos et de l’audio YouTube, ainsi que des pins, images et vidéos Pinterest, avec **PySide6**, **yt-dlp** et une interface graphique soignée.
 
 Le projet combine une fenêtre principale complète, une file de téléchargements persistante, un historique, des réglages avancés et une **fenêtre flottante de téléchargement rapide** inspirée d’une version de référence.
 
@@ -34,16 +34,16 @@ Le projet combine une fenêtre principale complète, une file de téléchargemen
 
 YouTube Downloader Pro est conçu pour ceux qui veulent :
 
-- télécharger une vidéo ou uniquement sa piste audio ;
+- télécharger une vidéo, une image ou uniquement une piste audio ;
 - choisir la qualité et le format ;
-- traiter une playlist sans télécharger nécessairement tous ses éléments ;
+- traiter une playlist YouTube ou un board Pinterest sans télécharger nécessairement tous ses éléments ;
 - gérer plusieurs téléchargements en parallèle ;
 - suivre la progression, la vitesse et le temps restant ;
 - reprendre ou annuler des téléchargements ;
 - accéder rapidement à une URL depuis une petite fenêtre toujours au premier plan ;
 - conserver une file de travail entre deux lancements de l’application.
 
-L’interface est entièrement construite avec **PySide6**. Le moteur de récupération des informations et de téléchargement utilise **yt-dlp**.
+L’interface est entièrement construite avec **PySide6**. YouTube utilise **yt-dlp** ; Pinterest utilise un moteur HTTP dédié dans `src/pinterest.py`, sans dépendance supplémentaire.
 
 ---
 
@@ -56,6 +56,8 @@ L’interface est entièrement construite avec **PySide6**. Le moteur de récup�
 - Formats vidéo : `MP4`, `MKV`, `WEBM`, `AVI`, `MOV`.
 - Formats audio : `MP3`, `M4A`, `FLAC`, `WAV`, `AAC`, `OPUS`.
 - Vidéos simples, Shorts, lives et URLs `/embed/`.
+- Pins Pinterest, images, vidéos et extraction audio avec FFmpeg.
+- Boards Pinterest avec sélection des pins à télécharger.
 - Playlists avec sélection des éléments à télécharger.
 - Import de plusieurs URLs, une par ligne.
 - Glisser-déposer d’URLs sur les fenêtres principales et flottantes.
@@ -80,8 +82,9 @@ L’interface est entièrement construite avec **PySide6**. Le moteur de récup�
 - Listes **Available**, **Pending** et **Failed**.
 - Actions **Select**, **Retry** et suppression.
 - Options rapides vidéo/audio et options personnalisées.
-- Sélection des vidéos d’une playlist.
-- Application des mêmes réglages à plusieurs vidéos disponibles.
+- Sélection des vidéos d’une playlist ou des pins d’un board Pinterest.
+- Options Pinterest pour les images, les vidéos, l’audio et les formats.
+- Application des mêmes réglages à plusieurs médias compatibles disponibles.
 - Panneau des téléchargements actifs.
 - Notifications visuelles temporaires après l’ajout à la file.
 
@@ -266,7 +269,7 @@ Ce mode ouvre le contrôle de santé avant le lancement normal. Si toutes les v�
 
 ## Premier téléchargement
 
-1. Copiez l’URL d’une vidéo YouTube.
+1. Copiez l’URL d’une vidéo YouTube, d’un pin Pinterest ou d’un board Pinterest.
 2. Ouvrez l’application avec `python main.py`.
 3. Ajoutez l’URL avec l’une de ces deux méthodes :
    - dans **Start Download**, collez-la dans le champ prévu, puis appuyez sur **Entrée** ou cliquez sur **Add** ;
@@ -283,7 +286,7 @@ Dans **Start Download → Batch Import**, collez plusieurs URLs, une par ligne, 
 
 ### URLs acceptées
 
-La validation est volontairement limitée aux adresses YouTube reconnues par l’application :
+La validation accepte les adresses YouTube et Pinterest reconnues par l’application :
 
 | Type de contenu | Exemple d’URL acceptée |
 |---|---|
@@ -294,8 +297,11 @@ La validation est volontairement limitée aux adresses YouTube reconnues par l�
 | Intégration | `https://www.youtube.com/embed/VIDEO_ID` ou `https://www.youtube-nocookie.com/embed/VIDEO_ID` |
 | Playlist | `https://www.youtube.com/playlist?list=PLAYLIST_ID` |
 | Chaîne | URL `youtube.com/@nom`, `/channel/...`, `/c/...` ou `/user/...` |
+| Pin Pinterest | `https://www.pinterest.com/pin/PIN_ID/` |
+| Lien court Pinterest | `https://pin.it/CODE` |
+| Board Pinterest | `https://www.pinterest.com/USER/board/BOARD/` |
 
-`VIDEO_ID` correspond à l’identifiant YouTube de 11 caractères. Le préfixe `https://` et le sous-domaine `www.` sont optionnels selon les motifs acceptés. Une URL de chaîne peut ouvrir une liste de vidéos ; les onglets imbriqués sont aplatis par le gestionnaire de liens.
+`VIDEO_ID` correspond à l’identifiant YouTube de 11 caractères. Le préfixe `https://` et le sous-domaine `www.` sont optionnels selon les motifs acceptés. Une URL de chaîne peut ouvrir une liste de vidéos ; les onglets imbriqués sont aplatis par le gestionnaire de liens. Pour un board, choisissez les pins dans le dialogue ; chaque pin est ensuite ajouté séparément à la file.
 
 ---
 
@@ -366,7 +372,7 @@ Les réglages complets sont figés au moment de l’ajout à la file afin que ch
 - Retrait des téléchargements terminés de la liste, réessai des échecs et annulation globale avec confirmation.
 - Actions de dossier/fichier lorsque le statut le permet.
 
-> **Pause et reprise :** la pause arrête le worker et conserve les fichiers partiels. La reprise replace l’élément dans la file ; yt-dlp peut alors reprendre le téléchargement ou le relancer selon les fichiers disponibles.
+> **Pause et reprise :** la pause arrête le worker et conserve les fichiers partiels. La reprise replace l’élément dans la file ; yt-dlp peut alors reprendre le téléchargement ou le relancer selon les fichiers disponibles. Pour Pinterest, le moteur reprend les fichiers `.part` avec une requête HTTP `Range` lorsque le serveur le permet.
 
 ### History
 
@@ -385,6 +391,7 @@ La page de réglages est organisée en sections :
 - sous-titres ;
 - options avancées ;
 - playlists ;
+- options Pinterest (nommage, organisation, métadonnées, miniature, boards et réseau) ;
 - mise à jour de yt-dlp et état des dépendances.
 
 ---
@@ -399,7 +406,7 @@ La page de réglages est organisée en sections :
 | Video quality / format | Valeurs par défaut pour les nouvelles vidéos |
 | Audio quality / format | Valeurs par défaut pour les nouvelles pistes audio |
 | Concurrent downloads | Nombre maximal de workers, de 1 à 6 |
-| Auto-detect clipboard URLs | Ajoute automatiquement les URLs YouTube copiées |
+| Auto-detect clipboard URLs | Ajoute automatiquement les URLs YouTube ou Pinterest copiées |
 | Theme | Choix de la palette graphique |
 | Download Subtitles | Active la récupération des sous-titres |
 | Subtitle languages | Langues à demander à yt-dlp |
@@ -418,6 +425,11 @@ La page de réglages est organisée en sections :
 | Proxy URL | Proxy transmis à yt-dlp, par exemple `socks5://127.0.0.1:1080` |
 | Scheduled start time | Heure `HH:MM` pour différer le départ, vide pour un départ immédiat |
 | Custom filename template | Modèle yt-dlp, par exemple `%(uploader)s/%(title)s.%(ext)s` |
+| Pinterest naming / template | Nom de fichier par ID, titre, date ou modèle personnalisé (`{id}_{title}`) |
+| Pinterest organize by | Sous-dossier par utilisateur, board ou date |
+| Pinterest metadata / thumbnail | Écrit les métadonnées JSON et/ou une miniature séparée |
+| Pinterest board limit | Nombre maximal de pins extraits d’un board (1 à 500) |
+| Pinterest max file size / timeout | Taille maximale en Mo (`0` = illimité) et délai réseau en secondes |
 | Start automatically with Windows | Démarrage automatique sous Windows, minimisé dans la zone de notification |
 
 **Pensez à cliquer sur « Save Settings » pour enregistrer les modifications.** Les valeurs sont ensuite enregistrées dans `settings.json` dans le répertoire de données de l’application. Les téléchargements déjà ajoutés à la file conservent la configuration qui leur a été associée.
@@ -585,6 +597,7 @@ Youtube_downloader_pro/
 │   ├── startup_check.py        # Dialogue de contrôle de santé
 │   ├── download_manager.py     # Workers, file, pause/reprise, persistance
 │   ├── link_queue.py           # Récupération des informations et file des liens
+│   ├── pinterest.py            # Résolution Pinterest, boards et téléchargements directs
 │   ├── settings_history.py     # Réglages, configuration et historique
 │   ├── themes.py               # Palettes et feuille de style Qt
 │   ├── ui_helpers.py           # Widgets et composants partagés
@@ -618,7 +631,8 @@ git diff --check
 ### Checklist de test manuel
 
 - [ ] Lancer l’application avec un environnement virtuel.
-- [ ] Ajouter une URL simple et une playlist.
+- [ ] Ajouter une URL YouTube simple et une playlist.
+- [ ] Ajouter un pin Pinterest, une image et un board Pinterest.
 - [ ] Vérifier Available, Processing et Failed.
 - [ ] Tester une option vidéo et une option audio.
 - [ ] Tester le téléchargement groupé depuis la fenêtre flottante.

@@ -258,6 +258,53 @@ class SettingsPage(QWidget):
         pll.addWidget(self.pl_max); pll.addStretch()
         layout.addWidget(pl_card)
 
+        # Pinterest-specific options are kept separate from YouTube defaults.
+        layout.addWidget(make_label("PINTEREST", "section_label"))
+        pin_card = QFrame(); pin_card.setObjectName("card")
+        pin_layout = QVBoxLayout(pin_card)
+        pin_layout.setContentsMargins(16, 12, 16, 12); pin_layout.setSpacing(10)
+
+        def pin_row(label, widget):
+            row = QHBoxLayout()
+            row.addWidget(make_label(label))
+            row.addWidget(widget, 1)
+            pin_layout.addLayout(row)
+
+        self.pinterest_naming_combo = QComboBox()
+        self.pinterest_naming_combo.addItems(["id", "title", "date", "custom"])
+        self.pinterest_naming_combo.setCurrentText(settings.get("pinterest_naming", "id"))
+        pin_row("Filename naming:", self.pinterest_naming_combo)
+
+        self.pinterest_template_edit = QLineEdit(settings.get("pinterest_naming_template", "{id}_{title}"))
+        self.pinterest_template_edit.setPlaceholderText("{id}_{title}")
+        pin_row("Custom template:", self.pinterest_template_edit)
+
+        self.pinterest_organize_combo = QComboBox()
+        self.pinterest_organize_combo.addItems(["none", "user", "board", "date"])
+        self.pinterest_organize_combo.setCurrentText(settings.get("pinterest_organize_by", "none"))
+        pin_row("Organize by:", self.pinterest_organize_combo)
+
+        self.pinterest_metadata_cb = QCheckBox("Save pin metadata (.json)")
+        self.pinterest_metadata_cb.setChecked(settings.get("pinterest_save_metadata", False))
+        self.pinterest_thumbnail_cb = QCheckBox("Save a separate thumbnail for videos")
+        self.pinterest_thumbnail_cb.setChecked(settings.get("pinterest_save_thumbnail", False))
+        self.pinterest_duplicates_cb = QCheckBox("Skip pins whose output file already exists")
+        self.pinterest_duplicates_cb.setChecked(settings.get("pinterest_skip_duplicates", True))
+        for checkbox in (self.pinterest_metadata_cb, self.pinterest_thumbnail_cb,
+                         self.pinterest_duplicates_cb):
+            pin_layout.addWidget(checkbox)
+
+        self.pinterest_board_limit_edit = QLineEdit(str(settings.get("pinterest_board_limit", 100)))
+        self.pinterest_board_limit_edit.setPlaceholderText("100 (1–500)")
+        pin_row("Board max pins:", self.pinterest_board_limit_edit)
+        self.pinterest_max_size_edit = QLineEdit(str(settings.get("pinterest_max_filesize", 0)))
+        self.pinterest_max_size_edit.setPlaceholderText("0 = unlimited (MB)")
+        pin_row("Max file size (MB):", self.pinterest_max_size_edit)
+        self.pinterest_timeout_edit = QLineEdit(str(settings.get("pinterest_timeout", 30)))
+        self.pinterest_timeout_edit.setPlaceholderText("30 seconds")
+        pin_row("Network timeout (s):", self.pinterest_timeout_edit)
+        layout.addWidget(pin_card)
+
         save_btn = make_btn("Save Settings", "btn_primary", callback=self._save)
         save_btn.setFixedHeight(44); save_btn.setFixedWidth(160)
         layout.addWidget(save_btn); layout.addStretch()
@@ -352,6 +399,15 @@ class SettingsPage(QWidget):
         settings.set("playlist_start",   _int_field(self.pl_start, 1, 1))
         settings.set("playlist_max",     _int_field(self.pl_max,   0, 0))
         settings.set("rate_limit_kbps",  _int_field(self.rate_limit_edit, 0, 0))
+        settings.set("pinterest_naming", self.pinterest_naming_combo.currentText())
+        settings.set("pinterest_naming_template", self.pinterest_template_edit.text().strip() or "{id}_{title}")
+        settings.set("pinterest_organize_by", self.pinterest_organize_combo.currentText())
+        settings.set("pinterest_save_metadata", self.pinterest_metadata_cb.isChecked())
+        settings.set("pinterest_save_thumbnail", self.pinterest_thumbnail_cb.isChecked())
+        settings.set("pinterest_skip_duplicates", self.pinterest_duplicates_cb.isChecked())
+        settings.set("pinterest_board_limit", min(500, _int_field(self.pinterest_board_limit_edit, 100, 1)))
+        settings.set("pinterest_max_filesize", _int_field(self.pinterest_max_size_edit, 0, 0))
+        settings.set("pinterest_timeout", min(300, _int_field(self.pinterest_timeout_edit, 30, 1)))
 
         new_theme = self.theme_combo.currentData()
         if new_theme != settings.get("theme"):

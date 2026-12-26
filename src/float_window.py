@@ -22,15 +22,16 @@ from .download_manager import DLItem, download_manager
 from .link_queue import LinkItem, LinkStatus, link_queue
 from .pages import HistoryPage, PendingPage, QueuePage, SettingsPage, StartPage
 from .quick_window_pages import (
-    QuickBatchContent, QuickCategoryContent, QuickMainContent, QuickOptionsContent,
+    PinterestOptionsContent, QuickBatchContent, QuickCategoryContent,
+    QuickMainContent, QuickOptionsContent,
 )
-from .settings_history import build_config, settings
+from .settings_history import build_config, config_for_link, settings
 from .themes import T, build_stylesheet
 from .ui_helpers import make_btn, make_label, sep
 from .utils import (
     AUDIO_FORMATS, AUDIO_QUALITIES, fmt_dur, fmt_views,
     get_available_audio_languages, get_available_video_qualities,
-    validate_url, VIDEO_FORMATS, VIDEO_QUALITIES,
+    is_pinterest_url, validate_url, VIDEO_FORMATS, VIDEO_QUALITIES,
 )
 
 
@@ -51,13 +52,13 @@ class _MiniContent(_FloatContent):
         header = QFrame()
         header.setObjectName("quick_header")
         hdr = QHBoxLayout(header)
-        hdr.addWidget(make_label("📥 YT DOWNLOADER PRO", bold=True, color=T("text2")))
+        hdr.addWidget(make_label("📥 DOWNLOADER PRO", bold=True, color=T("text2")))
         hdr.addStretch()
         layout.addWidget(header)
 
         self._url_edit = QLineEdit()
         self._url_edit.setObjectName("url_bar")
-        self._url_edit.setPlaceholderText("Paste YouTube URL and press Enter…")
+        self._url_edit.setPlaceholderText("Paste a YouTube or Pinterest URL and press Enter…")
         self._url_edit.setFixedHeight(40)
         self._url_edit.returnPressed.connect(self._submit)
         layout.addWidget(self._url_edit)
@@ -75,7 +76,7 @@ class _MiniContent(_FloatContent):
             self._set_status("✓ Added", T("success"))
             self.url_submitted.emit(url)
         else:
-            self._set_status("⚠ Not a valid YouTube URL", T("warning"))
+            self._set_status("⚠ Not a valid YouTube or Pinterest URL", T("warning"))
 
     def _set_status(self, msg: str, color: str):
         self._status.setText(msg); self._status.setStyleSheet(f"color: {color};")
@@ -524,7 +525,8 @@ class FloatWindow(QWidget):
         self._current_link = item
         others = [link for link in link_queue.get_available()
                   if link.video_id != item.video_id]
-        panel = QuickOptionsContent(item, other_count=len(others))
+        panel_class = PinterestOptionsContent if is_pinterest_url(item.url) else QuickOptionsContent
+        panel = panel_class(item, other_count=len(others))
         panel.download_requested.connect(self._on_download_requested)
         panel.batch_requested.connect(self._on_batch_requested)
         panel.playlist_requested.connect(self._open_playlist_dialog)
@@ -546,7 +548,7 @@ class FloatWindow(QWidget):
             self._update_mini_status()
         elif self._mode == "category":
             self._refresh_category()
-        elif self._mode == "options" and isinstance(self._content_widget, QuickOptionsContent):
+        elif self._mode == "options" and hasattr(self._content_widget, "set_other_count"):
             self._content_widget.set_other_count(len([
                 link for link in link_queue.get_available()
                 if self._current_link is None
@@ -584,9 +586,10 @@ class FloatWindow(QWidget):
     def _enqueue_link(self, item: LinkItem, config: dict, notify: bool = True,
                       remove_from_queue: bool = True):
         title = item.title or item.video_id or item.url
+        frozen_config = config_for_link(item, self._freeze_config(config))
         dl = DLItem(
             id=str(uuid.uuid4()), url=item.url, title=title,
-            config=self._freeze_config(config), save_path=settings.get("download_path"),
+            config=frozen_config, save_path=settings.get("download_path"),
             is_playlist=item.is_playlist,
         )
         download_manager.enqueue(dl)
@@ -610,6 +613,21 @@ class FloatWindow(QWidget):
             return
         others = [link for link in link_queue.get_available()
                   if link.video_id != primary.video_id]
+        requested_type = config.get("type", "video")
+        if is_pinterest_url(primary.url) and requested_type in ("image", "auto"):
+            # YouTube has no Pinterest image/auto mode.  Keep this batch on
+            # Pinterest instead of silently downloading an unexpected video.
+            others = [
+                link for link in others
+                if is_pinterest_url(link.url) and not getattr(link, "is_playlist", False)
+            ]
+        elif requested_type in ("video", "audio"):
+            others = [
+                link for link in others
+                if not (is_pinterest_url(link.url)
+                        and (getattr(link, "is_playlist", False)
+                             or ((getattr(link, "video_info", {}) or {}).get("media_type") == "image")))
+            ]
         if not others:
             self._on_download_requested(config)
             return
@@ -715,6 +733,33 @@ class FloatWindow(QWidget):
         selected = config.pop("selected_indices", [])
         entries = item.playlist_entries
         if not selected:
+            return
+        if is_pinterest_url(item.url):
+            count = 0
+            for index in selected:
+                if index < 0 or index >= len(entries):
+                    continue
+                entry = entries[index]
+                url = entry.get("url", "")
+                if not url:
+                    continue
+                sub_item = LinkItem(
+                    url=url,
+                    video_id=entry.get("id") or str(uuid.uuid4()),
+                    title=entry.get("title") or "Unknown",
+                    video_info=entry,
+                )
+                self._enqueue_link(
+                    sub_item, config, notify=False, remove_from_queue=False,
+                )
+                count += 1
+            if count == 0:
+                self._toast("No valid Pinterest pins selected", T("error"))
+                return
+            link_queue.remove(item.video_id)
+            self._current_link = None
+            self._toast(f"↓  {count} Pinterest pin(s) added")
+            self._switch_to_mini()
             return
         if len(selected) == len(entries):
             self._enqueue_link(item, config, notify=False)
