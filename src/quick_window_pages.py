@@ -83,6 +83,7 @@ class QuickMainContent(QFrame):
     main_requested = Signal()
     close_requested = Signal()
     downloads_requested = Signal()
+    auto_download_toggled = Signal(bool)
 
     def __init__(self, parent=None, queue=None):
         super().__init__(parent)
@@ -104,6 +105,19 @@ class QuickMainContent(QFrame):
         self._url_edit.setFixedHeight(38)
         self._url_edit.returnPressed.connect(self._submit)
         layout.addWidget(self._url_edit)
+
+        self._auto_download_button = QPushButton("⚡ Auto-download: OFF")
+        self._auto_download_button.setObjectName("auto_download_button")
+        self._auto_download_button.setCheckable(True)
+        self._auto_download_button.setFixedHeight(32)
+        self._auto_download_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._auto_download_button.setToolTip(
+            "Automatically download a supported single-media URL when it is copied. "
+            "Playlists remain manual."
+        )
+        self._auto_download_button.toggled.connect(self._on_auto_download_toggled)
+        layout.addWidget(self._auto_download_button)
+        self._update_auto_download_button(False)
 
         self._status = make_label("", color=T("text2"))
         self._status.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -127,6 +141,31 @@ class QuickMainContent(QFrame):
             row.addWidget(button)
         layout.addLayout(row)
         self.refresh()
+
+    def _update_auto_download_button(self, enabled: bool):
+        enabled = bool(enabled)
+        self._auto_download_button.setText(
+            f"⚡ Auto-download: {'ON' if enabled else 'OFF'}"
+        )
+        self._auto_download_button.setStyleSheet(
+            f"background:{T('success') if enabled else T('bg3')}; "
+            f"color:{'#ffffff' if enabled else T('text1')}; "
+            f"border:1px solid {T('border')}; border-radius:8px; "
+            "padding:6px; font-weight:700;"
+        )
+
+    def _on_auto_download_toggled(self, enabled: bool):
+        enabled = bool(enabled)
+        self._update_auto_download_button(enabled)
+        self.auto_download_toggled.emit(enabled)
+
+    def set_auto_download(self, enabled: bool):
+        """Synchronize the button without emitting a second toggle signal."""
+        enabled = bool(enabled)
+        self._auto_download_button.blockSignals(True)
+        self._auto_download_button.setChecked(enabled)
+        self._auto_download_button.blockSignals(False)
+        self._update_auto_download_button(enabled)
 
     def _submit(self):
         url = self._url_edit.text().strip()
