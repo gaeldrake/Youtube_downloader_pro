@@ -20,7 +20,7 @@ from .ui_helpers import empty_state, make_btn, make_label, sep
 from .utils import (
     AUDIO_FORMATS, AUDIO_QUALITIES, VIDEO_FORMATS, VIDEO_QUALITIES,
     fmt_dur, fmt_views, get_available_audio_languages,
-    get_available_video_qualities, is_pinterest_url, validate_url,
+    get_available_video_qualities, is_facebook_url, is_pinterest_url, validate_url,
 )
 
 
@@ -99,7 +99,7 @@ class QuickMainContent(QFrame):
 
         self._url_edit = QLineEdit()
         self._url_edit.setObjectName("url_bar")
-        self._url_edit.setPlaceholderText("Paste a YouTube or Pinterest URL and press Enter…")
+        self._url_edit.setPlaceholderText("Paste a YouTube, Pinterest or Facebook URL and press Enter…")
         self._url_edit.setFixedHeight(38)
         self._url_edit.returnPressed.connect(self._submit)
         layout.addWidget(self._url_edit)
@@ -132,7 +132,7 @@ class QuickMainContent(QFrame):
         if not url:
             return
         if not validate_url(url):
-            self._set_status("⚠ Not a valid YouTube or Pinterest URL", T("warning"))
+            self._set_status("⚠ Not a valid YouTube, Pinterest or Facebook URL", T("warning"))
             return
         self._url_edit.clear()
         self._set_status("✓ Added to the queue", T("success"))
@@ -208,7 +208,7 @@ class QuickCategoryContent(QFrame):
         _clear_layout(self.list_layout)
         if not items:
             messages = {
-                "available": ("✓", "No available media", "Copy a YouTube or Pinterest URL to add one"),
+                "available": ("✓", "No available media", "Copy a YouTube, Pinterest or Facebook URL to add one"),
                 "pending": ("⟳", "No links being processed", ""),
                 "failed": ("✕", "No failed links", ""),
             }
@@ -253,6 +253,8 @@ class QuickCategoryContent(QFrame):
                 meta = "🖼 Image"
             elif is_pinterest_url(item.url):
                 meta = "📌 Pinterest video"
+            elif is_facebook_url(item.url):
+                meta = f"🎬 Facebook  |  {fmt_dur(item.duration)}  |  {fmt_views(item.views)} views"
             else:
                 meta = f"{fmt_dur(item.duration)}  |  {fmt_views(item.views)} views"
             if item.channel and not (item.is_playlist and is_pinterest_url(item.url)):
@@ -329,7 +331,8 @@ class QuickOptionsContent(QFrame):
         if item.is_playlist:
             meta = f"Playlist  |  {item.playlist_count} videos"
         else:
-            meta = f"{fmt_dur(item.duration)}  |  {fmt_views(item.views)} views"
+            source = "Facebook  |  " if is_facebook_url(item.url) else ""
+            meta = f"{source}{fmt_dur(item.duration)}  |  {fmt_views(item.views)} views"
             if item.channel:
                 meta += f"  |  {item.channel[:28]}"
         info_layout.addWidget(make_label(meta, color=T("text3")))

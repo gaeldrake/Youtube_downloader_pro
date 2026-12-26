@@ -150,6 +150,8 @@ class QueuePage(QWidget):
                 if item.playlist_total else "PLAYLIST", "playlist"))
         if item.config.get("source") == "pinterest":
             top.addWidget(pill("PINTEREST", "info"))
+        elif item.config.get("source") == "facebook":
+            top.addWidget(pill("FACEBOOK", "info"))
         if item.config.get("media_type") == "image":
             top.addWidget(pill("IMAGE", "info"))
 

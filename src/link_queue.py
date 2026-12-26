@@ -15,8 +15,10 @@ from PySide6.QtCore import QObject, QTimer, Signal
 from .pinterest import fetch_pinterest_info
 from .settings_history import settings
 from .utils import (
-    _flatten_entries, _friendly_error, extract_pinterest_id, extract_video_id,
-    is_pinterest_board_url, is_pinterest_url, is_playlist_url, validate_url,
+    DEFAULT_USER_AGENT, _flatten_entries, _friendly_error, extract_facebook_id,
+    extract_pinterest_id,
+    extract_video_id, is_facebook_url, is_pinterest_board_url, is_pinterest_url,
+    is_playlist_url, parse_human_bytes, validate_url,
 )
 
 
@@ -121,7 +123,8 @@ class LinkQueue(QObject):
                 item.views    = info.get("view_count", 0)
                 item.channel  = info.get("uploader", info.get("channel", "Unknown"))
                 item.video_info = info
-                entries = _flatten_entries(info.get("entries", []))
+                entries = ([] if is_facebook_url(item.url)
+                           else _flatten_entries(info.get("entries", [])))
                 if entries:
                     item.is_playlist    = True
                     item.playlist_count = len(entries)
@@ -198,20 +201,50 @@ class LinkQueue(QObject):
                     "pinterest_board_limit": settings.get("pinterest_board_limit", 100),
                 }) or {}
             else:
+                facebook = is_facebook_url(url)
                 pl_start = settings.get("playlist_start", 1)
                 pl_max   = settings.get("playlist_max", 0)
                 opts = {
                     "quiet":          True,
                     "no_warnings":    True,
                     "socket_timeout": 20,
-                    "extract_flat":   "in_playlist",
-                    "noplaylist":     False,
-                    "playliststart":  pl_start,
+                    "extract_flat":   False if facebook else "in_playlist",
+                    "noplaylist":     facebook,
                 }
-                if pl_max > 0:
+                if facebook:
+                    opts["skip_download"] = True
+                    opts["http_headers"] = {
+                        "User-Agent": settings.get("user_agent", "") or DEFAULT_USER_AGENT,
+                        "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.7",
+                    }
+                if not facebook:
+                    opts["playliststart"] = pl_start
+                if pl_max > 0 and not facebook:
                     opts["playlistend"] = pl_start + pl_max - 1
+                if facebook:
+                    proxy_url = settings.get("proxy_url", "")
+                    cookies_browser = settings.get("cookies_browser", "")
+                    cookie_file = settings.get("cookie_file", "")
+                    raw_rate_limit = settings.get("rate_limit_kbps", 0)
+                    rate_limit = parse_human_bytes(raw_rate_limit)
+                    if rate_limit and not (
+                            isinstance(raw_rate_limit, str)
+                            and re.search(r"[A-Za-z]", raw_rate_limit)):
+                        # Numeric GUI values are KiB/s, not bytes/s.
+                        rate_limit *= 1024
+                    if proxy_url:
+                        opts["proxy"] = proxy_url
+                    if cookies_browser:
+                        opts["cookiesfrombrowser"] = (cookies_browser,)
+                    elif cookie_file:
+                        opts["cookiefile"] = cookie_file
+                    if rate_limit:
+                        opts["ratelimit"] = rate_limit
                 with yt_dlp.YoutubeDL(opts) as ydl:
                     info_result = ydl.extract_info(url, download=False) or {}
+                if facebook and info_result:
+                    info_result.setdefault("source", "facebook")
+                    info_result.setdefault("media_type", "video")
             if not info_result:
                 error_msg = ("No media information returned" if is_pinterest_url(url)
                              else "No video information returned")
@@ -227,13 +260,19 @@ class LinkQueue(QObject):
         url = url.strip()
         if not validate_url(url):
             return None
-        if is_pinterest_url(url) and not re.match(r'^https?://', url, re.I):
+        if ((is_pinterest_url(url) or is_facebook_url(url))
+                and not re.match(r'^https?://', url, re.I)):
             url = "https://" + url
         if is_pinterest_url(url):
             pin_id = extract_pinterest_id(url)
             prefix = "pinterest_board" if is_pinterest_board_url(url) else "pinterest"
             identity = pin_id or hashlib.sha1(url.encode("utf-8")).hexdigest()[:16]
             vid_id = f"{prefix}_{identity}"
+        elif is_facebook_url(url):
+            identity = extract_facebook_id(url) or hashlib.sha1(
+                url.encode("utf-8")).hexdigest()[:16]
+            identity = re.sub(r'[^\w-]', '_', identity)
+            vid_id = f"facebook_{identity}"
         else:
             vid_id = extract_video_id(url) or re.sub(r'[^\w-]', '_', url)[-40:]
             if not vid_id:

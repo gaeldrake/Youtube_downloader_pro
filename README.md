@@ -1,6 +1,6 @@
 # YouTube Downloader Pro
 
-**YouTube Downloader Pro** est une application de bureau moderne pour télécharger des vidéos et de l’audio YouTube, ainsi que des pins, images et vidéos Pinterest, avec **PySide6**, **yt-dlp** et une interface graphique soignée.
+**YouTube Downloader Pro** est une application de bureau moderne pour télécharger des vidéos et de l’audio YouTube et Facebook, ainsi que des pins, images et vidéos Pinterest, avec **PySide6**, **yt-dlp** et une interface graphique soignée.
 
 Le projet combine une fenêtre principale complète, une file de téléchargements persistante, un historique, des réglages avancés et une **fenêtre flottante de téléchargement rapide** inspirée d’une version de référence.
 
@@ -34,7 +34,7 @@ Le projet combine une fenêtre principale complète, une file de téléchargemen
 
 YouTube Downloader Pro est conçu pour ceux qui veulent :
 
-- télécharger une vidéo, une image ou uniquement une piste audio ;
+- télécharger une vidéo YouTube/Facebook, une image Pinterest ou uniquement une piste audio ;
 - choisir la qualité et le format ;
 - traiter une playlist YouTube ou un board Pinterest sans télécharger nécessairement tous ses éléments ;
 - gérer plusieurs téléchargements en parallèle ;
@@ -43,7 +43,7 @@ YouTube Downloader Pro est conçu pour ceux qui veulent :
 - accéder rapidement à une URL depuis une petite fenêtre toujours au premier plan ;
 - conserver une file de travail entre deux lancements de l’application.
 
-L’interface est entièrement construite avec **PySide6**. YouTube utilise **yt-dlp** ; Pinterest utilise un moteur HTTP dédié dans `src/pinterest.py`, sans dépendance supplémentaire.
+L’interface est entièrement construite avec **PySide6**. YouTube et Facebook utilisent **yt-dlp** ; Pinterest utilise un moteur HTTP dédié dans `src/pinterest.py`, sans dépendance supplémentaire.
 
 ---
 
@@ -56,10 +56,13 @@ L’interface est entièrement construite avec **PySide6**. YouTube utilise **yt
 - Formats vidéo : `MP4`, `MKV`, `WEBM`, `AVI`, `MOV`.
 - Formats audio : `MP3`, `M4A`, `FLAC`, `WAV`, `AAC`, `OPUS`.
 - Vidéos simples, Shorts, lives et URLs `/embed/`.
+- Vidéos, Reels et liens courts Facebook (`facebook.com`, `fb.watch`, `fb.com`).
 - Pins Pinterest, images, vidéos et extraction audio avec FFmpeg.
 - Boards Pinterest avec sélection des pins à télécharger.
 - Playlists avec sélection des éléments à télécharger.
-- Import de plusieurs URLs, une par ligne.
+- Import de plusieurs URLs, une par ligne ou depuis un fichier `.txt`.
+- Export de l’historique au format CSV.
+- Mode CLI pour les infos, téléchargements, l’historique et le CSV.
 - Glisser-déposer d’URLs sur les fenêtres principales et flottantes.
 - Détection automatique des URLs copiées dans le presse-papiers.
 
@@ -93,13 +96,14 @@ L’interface est entièrement construite avec **PySide6**. YouTube utilise **yt
 - SponsorBlock et catégories de segments à supprimer.
 - Téléchargement des sous-titres et choix des langues.
 - Conversion des sous-titres en SRT et intégration souple.
-- Intégration de la miniature.
+- Intégration ou écriture séparée de la miniature.
 - Chapitres et métadonnées.
+- Coupe FFmpeg, compression, filigrane texte et conversion de conteneur.
 - Description texte associée à la vidéo.
 - Archive des vidéos déjà téléchargées.
 - Dossier de playlist optionnel.
 - Modèle de nom de fichier personnalisé.
-- Cookies depuis un navigateur pris en charge.
+- Cookies depuis un navigateur ou depuis un fichier Netscape.
 - Langue audio préférée et priorité des pistes.
 - Limitation de débit et proxy.
 - Départ planifié à une heure `HH:MM`.
@@ -265,11 +269,31 @@ python main.py --health-check
 
 Ce mode ouvre le contrôle de santé avant le lancement normal. Si toutes les vérifications sont validées, le lancement automatique peut continuer ; vous pouvez également choisir manuellement de lancer ou de quitter.
 
+### Mode ligne de commande
+
+Le CLI ne nécessite pas PySide6 et utilise le même historique JSON que l’application :
+
+```bash
+# Informations sans téléchargement
+python main.py --info "https://www.facebook.com/watch/?v=VIDEO_ID"
+
+# Vidéo, audio ou traitement FFmpeg
+python main.py "https://fb.watch/CODE" -o downloads
+python main.py "https://fb.watch/CODE" --audio-only -af mp3 -aq 192
+python main.py "https://fb.watch/CODE" --trim-start 00:30 --compress --crf 26
+
+# Historique et export CSV
+python main.py --history
+python main.py --export-csv download_history.csv
+```
+
+Utilisez `python main.py --help` pour la liste complète des options réseau, de sous-titres et de post-traitement. `python main.py --gui` force le lancement graphique.
+
 ---
 
 ## Premier téléchargement
 
-1. Copiez l’URL d’une vidéo YouTube, d’un pin Pinterest ou d’un board Pinterest.
+1. Copiez l’URL d’une vidéo YouTube/Facebook, d’un pin Pinterest ou d’un board Pinterest.
 2. Ouvrez l’application avec `python main.py`.
 3. Ajoutez l’URL avec l’une de ces deux méthodes :
    - dans **Start Download**, collez-la dans le champ prévu, puis appuyez sur **Entrée** ou cliquez sur **Add** ;
@@ -282,11 +306,11 @@ Ce mode ouvre le contrôle de santé avant le lancement normal. Si toutes les v�
 
 ### Import groupé
 
-Dans **Start Download → Batch Import**, collez plusieurs URLs, une par ligne, puis cliquez sur **Add All URLs**. Les doublons et les URLs invalides ne sont pas ajoutés une seconde fois.
+Dans **Start Download → Batch Import**, collez plusieurs URLs, une par ligne, puis cliquez sur **Add All URLs**. Vous pouvez aussi cliquer sur **Import .txt…** pour charger un fichier UTF-8 (les lignes vides et les commentaires commençant par `#` sont ignorés). Les doublons et les URLs invalides ne sont pas ajoutés une seconde fois.
 
 ### URLs acceptées
 
-La validation accepte les adresses YouTube et Pinterest reconnues par l’application :
+La validation accepte les adresses YouTube, Facebook et Pinterest reconnues par l’application :
 
 | Type de contenu | Exemple d’URL acceptée |
 |---|---|
@@ -297,11 +321,14 @@ La validation accepte les adresses YouTube et Pinterest reconnues par l’applic
 | Intégration | `https://www.youtube.com/embed/VIDEO_ID` ou `https://www.youtube-nocookie.com/embed/VIDEO_ID` |
 | Playlist | `https://www.youtube.com/playlist?list=PLAYLIST_ID` |
 | Chaîne | URL `youtube.com/@nom`, `/channel/...`, `/c/...` ou `/user/...` |
+| Vidéo Facebook | `https://www.facebook.com/watch/?v=VIDEO_ID` |
+| Reel Facebook | `https://www.facebook.com/reel/VIDEO_ID/` |
+| Lien court Facebook | `https://fb.watch/CODE` |
 | Pin Pinterest | `https://www.pinterest.com/pin/PIN_ID/` |
 | Lien court Pinterest | `https://pin.it/CODE` |
 | Board Pinterest | `https://www.pinterest.com/USER/board/BOARD/` |
 
-`VIDEO_ID` correspond à l’identifiant YouTube de 11 caractères. Le préfixe `https://` et le sous-domaine `www.` sont optionnels selon les motifs acceptés. Une URL de chaîne peut ouvrir une liste de vidéos ; les onglets imbriqués sont aplatis par le gestionnaire de liens. Pour un board, choisissez les pins dans le dialogue ; chaque pin est ensuite ajouté séparément à la file.
+`VIDEO_ID` correspond à l’identifiant YouTube de 11 caractères ; Facebook utilise son identifiant numérique ou le code du lien court. Le préfixe `https://` et le sous-domaine `www.` sont optionnels selon les motifs acceptés. Une URL de chaîne peut ouvrir une liste de vidéos ; les onglets imbriqués sont aplatis par le gestionnaire de liens. Les liens Facebook sont toujours traités comme des vidéos uniques. Pour un board, choisissez les pins dans le dialogue ; chaque pin est ensuite ajouté séparément à la file.
 
 ---
 
@@ -349,7 +376,7 @@ Les réglages complets sont figés au moment de l’ajout à la file afin que ch
 ### Start Download
 
 - Ajout d’une URL unique.
-- Import groupé d’URLs.
+- Import groupé d’URLs depuis le collage ou un fichier `.txt`.
 - Ouverture de la fenêtre flottante.
 - Statistiques simples de l’historique.
 - Glisser-déposer sur la fenêtre principale.
@@ -379,6 +406,7 @@ Les réglages complets sont figés au moment de l’ajout à la file afin que ch
 - Historique des téléchargements terminés ou en échec.
 - Informations sur le type, la qualité, le format et la date.
 - Nouveau téléchargement depuis l’historique.
+- Export CSV avec **Export CSV**.
 - Vidage de l’historique après confirmation.
 
 ### Settings
@@ -389,7 +417,7 @@ La page de réglages est organisée en sections :
 - thème ;
 - qualité/format vidéo et audio ;
 - sous-titres ;
-- options avancées ;
+- options avancées, cookies et post-traitement FFmpeg ;
 - playlists ;
 - options Pinterest (nommage, organisation, métadonnées, miniature, boards et réseau) ;
 - mise à jour de yt-dlp et état des dépendances.
@@ -406,13 +434,16 @@ La page de réglages est organisée en sections :
 | Video quality / format | Valeurs par défaut pour les nouvelles vidéos |
 | Audio quality / format | Valeurs par défaut pour les nouvelles pistes audio |
 | Concurrent downloads | Nombre maximal de workers, de 1 à 6 |
-| Auto-detect clipboard URLs | Ajoute automatiquement les URLs YouTube ou Pinterest copiées |
+| Auto-detect clipboard URLs | Ajoute automatiquement les URLs YouTube, Facebook ou Pinterest copiées |
 | Theme | Choix de la palette graphique |
 | Download Subtitles | Active la récupération des sous-titres |
 | Subtitle languages | Langues à demander à yt-dlp |
 | Embed subtitles / Convert to SRT | Intégration souple et conversion des sous-titres |
 | SponsorBlock | Active les catégories `sponsor`, `selfpromo` et `interaction` ; le traitement peut ralentir et réencoder la vidéo |
-| Embed thumbnail | Intègre la miniature lorsque FFmpeg le permet |
+| Embed thumbnail / separate thumbnail | Intègre la miniature ou écrit un fichier image séparé lorsque FFmpeg le permet |
+| Trim start / end | Coupe FFmpeg optionnelle au format `HH:MM:SS` |
+| Compress / CRF | Compresse la vidéo avec un facteur de qualité de 0 à 51 |
+| Watermark / Convert video to | Ajoute un filigrane texte et/ou convertit le conteneur ; l’original est conservé |
 | Prefer playlist folder | Crée un sous-dossier pour les playlists |
 | Start at index / Max items | Indice de début (`1` par défaut) et nombre maximal d’éléments (`0` = tous) |
 | Skip already-downloaded videos (archive) | Utilise une archive yt-dlp pour éviter certains doublons |
@@ -421,6 +452,7 @@ La page de réglages est organisée en sections :
 | Open folder after / notify | Ouvre le dossier et/ou affiche une notification après un téléchargement |
 | Preferred audio language priority | Ordre de priorité des langues audio, séparées par des virgules ; `original` correspond à la piste par défaut |
 | Use cookies from browser | Utilise le profil d’un navigateur pris en charge : Chrome, Firefox, Edge, Brave, Opera ou Safari |
+| Cookie file | Utilise un fichier de cookies Netscape lorsqu’aucun navigateur n’est sélectionné |
 | Rate limit | Limite de débit en Ko/s, `0` pour illimité |
 | Proxy URL | Proxy transmis à yt-dlp, par exemple `socks5://127.0.0.1:1080` |
 | Scheduled start time | Heure `HH:MM` pour différer le départ, vide pour un départ immédiat |
@@ -554,8 +586,8 @@ Installez Deno depuis [deno.land](https://deno.land/) si vous rencontrez des éc
 
 ### URL refusée
 
-- Vérifiez qu’il s’agit d’une URL YouTube valide.
-- Copiez de préférence l’URL canonique de la vidéo ou de la playlist.
+- Vérifiez qu’il s’agit d’une URL YouTube, Facebook ou Pinterest valide.
+- Copiez de préférence l’URL canonique de la vidéo, du Reel ou de la playlist.
 - Pour une playlist, utilisez une URL contenant son identifiant `list=...`.
 - Vérifiez qu’il n’y a pas de texte supplémentaire autour de l’URL.
 
@@ -588,15 +620,17 @@ Sa fermeture la masque sans quitter l’application. Cliquez sur **MAIN** dans l
 
 ```text
 Youtube_downloader_pro/
-├── main.py                     # Initialisation Qt, lancement et verrou d’instance
+├── main.py                     # Routage GUI/CLI, initialisation Qt et verrou d’instance
 ├── yt_downloader_pro.pyw       # Lanceur Windows sans console
 ├── requirements.txt            # Dépendances Python
 ├── src/
 │   ├── float_window.py         # Fenêtre principale et fenêtre flottante
 │   ├── quick_window_pages.py   # Vues de la fenêtre rapide
 │   ├── startup_check.py        # Dialogue de contrôle de santé
-│   ├── download_manager.py     # Workers, file, pause/reprise, persistance
+│   ├── download_manager.py     # Workers YouTube/Facebook/Pinterest, file et persistance
 │   ├── link_queue.py           # Récupération des informations et file des liens
+│   ├── media_processing.py     # Coupe, compression, filigrane et conversion FFmpeg
+│   ├── cli.py                  # CLI infos, téléchargements, historique et CSV
 │   ├── pinterest.py            # Résolution Pinterest, boards et téléchargements directs
 │   ├── settings_history.py     # Réglages, configuration et historique
 │   ├── themes.py               # Palettes et feuille de style Qt
@@ -632,6 +666,7 @@ git diff --check
 
 - [ ] Lancer l’application avec un environnement virtuel.
 - [ ] Ajouter une URL YouTube simple et une playlist.
+- [ ] Ajouter une URL Facebook (`watch`, `reel` ou `fb.watch`) en vidéo et en audio.
 - [ ] Ajouter un pin Pinterest, une image et un board Pinterest.
 - [ ] Vérifier Available, Processing et Failed.
 - [ ] Tester une option vidéo et une option audio.
@@ -640,6 +675,8 @@ git diff --check
 - [ ] Redémarrer l’application avec une file en cours.
 - [ ] Tester les raccourcis et le glisser-déposer.
 - [ ] Tester au moins un thème autre que le thème par défaut.
+- [ ] Tester un réglage FFmpeg optionnel et l’export CSV de l’historique.
+- [ ] Lancer `python main.py --help` et `python main.py --history`.
 - [ ] Lancer `python main.py --health-check`.
 
 ### Contribution

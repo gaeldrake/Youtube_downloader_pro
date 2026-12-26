@@ -1,9 +1,10 @@
+import hashlib
 import os
 import re
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 def get_download_dir() -> str:
     if sys.platform == "win32":
@@ -93,15 +94,83 @@ def extract_pinterest_id(url: str) -> Optional[str]:
     return match.group(1) if match else None
 
 
+DEFAULT_USER_AGENT = (
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+    'AppleWebKit/537.36 (KHTML, like Gecko) '
+    'Chrome/125.0.0.0 Safari/537.36'
+)
+
+
+_FACEBOOK_HOSTS = {
+    'facebook.com', 'www.facebook.com', 'm.facebook.com', 'web.facebook.com',
+    'business.facebook.com', 'fb.com', 'www.fb.com', 'fb.watch', 'www.fb.watch',
+}
+
+
+def _facebook_parts(url: str):
+    """Return the parsed URL for a supported Facebook video/share link."""
+    if not url or not isinstance(url, str):
+        return None
+    candidate = url.strip()
+    if not candidate:
+        return None
+    if not re.match(r'^https?://', candidate, re.I):
+        candidate = 'https://' + candidate
+    try:
+        parsed = urlparse(candidate)
+        if parsed.scheme.lower() not in ('http', 'https') or not parsed.hostname:
+            return None
+        host = parsed.hostname.lower().rstrip('.')
+        if host not in _FACEBOOK_HOSTS or not (parsed.path or '/').strip('/'):
+            return None
+        return parsed
+    except (TypeError, ValueError):
+        return None
+
+
+def is_facebook_url(url: str) -> bool:
+    return _facebook_parts(url) is not None
+
+
+def validate_facebook_url(url: str) -> bool:
+    """Reference-compatible name for Facebook URL validation."""
+    return is_facebook_url(url)
+
+
+def extract_facebook_id(url: str) -> Optional[str]:
+    """Extract a Facebook video/reel ID when the URL exposes one."""
+    parts = _facebook_parts(url)
+    if not parts:
+        return None
+    host = (parts.hostname or '').lower().rstrip('.')
+    if host in ('fb.watch', 'www.fb.watch'):
+        code = (parts.path or '').strip('/').split('/')[0]
+        return code or None
+    query = parse_qs(parts.query)
+    for key in ('v', 'video_id', 'id', 'story_fbid'):
+        values = query.get(key) or []
+        if values and values[0]:
+            return values[0]
+    path = parts.path or ''
+    match = re.search(r'/(?:reel|videos?)/([A-Za-z0-9_-]+)(?:/|$)', path, re.I)
+    if match:
+        return match.group(1)
+    match = re.search(r'/share/v/([A-Za-z0-9_-]+)(?:/|$)', path, re.I)
+    return match.group(1) if match else None
+
+
 def validate_url(url: str) -> bool:
     if not url or not isinstance(url, str):
         return False
     url = url.strip()
-    return any(re.match(p, url) for p in _YT_PATTERNS) or is_pinterest_url(url)
+    return (any(re.match(p, url) for p in _YT_PATTERNS)
+            or is_pinterest_url(url) or is_facebook_url(url))
 
 def is_playlist_url(url: str) -> bool:
     if is_pinterest_url(url):
         return is_pinterest_board_url(url)
+    if is_facebook_url(url):
+        return False
     return bool(re.search(r'[?&]list=', url) or
                 re.search(r'youtube\.com/(playlist|channel|c/|user/|@)', url))
 
@@ -120,6 +189,43 @@ def clean_filename(name: str) -> str:
     for c in r'<>:"/\|?*':
         name = name.replace(c, '')
     return re.sub(r'\s+', ' ', name).strip('. ')[:180] or "video"
+
+def parse_human_bytes(value) -> Optional[int]:
+    """Parse ``500M``, ``1.5 GB`` or a plain byte count into bytes."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return max(0, int(value)) if value >= 0 else None
+    text = str(value).strip().upper().replace(",", "")
+    if not text:
+        return None
+    match = re.fullmatch(
+        r"([0-9]+(?:\.[0-9]+)?)\s*(B|KB|K|MB|M|GB|G|TB|T)?",
+        text,
+    )
+    if not match:
+        return None
+    number = float(match.group(1))
+    unit = match.group(2) or "B"
+    multiplier = {
+        "B": 1, "K": 1024, "KB": 1024,
+        "M": 1024 ** 2, "MB": 1024 ** 2,
+        "G": 1024 ** 3, "GB": 1024 ** 3,
+        "T": 1024 ** 4, "TB": 1024 ** 4,
+    }[unit]
+    return max(0, int(number * multiplier))
+
+
+def get_url_hash(url: str) -> str:
+    """Return a stable short identifier suitable for a download task."""
+    return hashlib.md5((url or "").encode("utf-8")).hexdigest()[:12]
+
+
+def sanitize_filename(name: str) -> str:
+    """Sanitize a user-supplied filename without path traversal."""
+    name = re.sub(r"[\x00-\x1f<>:\"/\\|?*]", "_", str(name or ""))
+    return name.strip(". ")[:200] or "video"
+
 
 def fmt_bytes(b) -> str:
     if not b or b < 0:

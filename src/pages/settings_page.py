@@ -168,6 +168,10 @@ class SettingsPage(QWidget):
         self.chapters_cb.setChecked(settings.get("embed_chapters"))
         self.description_cb = QCheckBox("Save video description (.description file)")
         self.description_cb.setChecked(settings.get("write_description"))
+        self.write_thumbnail_cb = QCheckBox("Save a separate thumbnail file")
+        self.write_thumbnail_cb.setChecked(settings.get("write_thumbnail", False))
+        self.embed_metadata_cb = QCheckBox("Embed video metadata when thumbnails/chapters are embedded")
+        self.embed_metadata_cb.setChecked(settings.get("embed_metadata", True))
         self.open_folder_cb = QCheckBox("Open containing folder automatically after download")
         self.open_folder_cb.setChecked(settings.get("open_folder_after"))
         self.notify_cb = QCheckBox("Show a notification when a download finishes")
@@ -175,7 +179,8 @@ class SettingsPage(QWidget):
 
         for cb in [self.autopaste_cb, self.sponsorblock_cb, self.embed_thumb_cb,
                    self.playlist_folder_cb, self.archive_cb, self.chapters_cb,
-                   self.description_cb, self.open_folder_cb, self.notify_cb]:
+                   self.description_cb, self.write_thumbnail_cb, self.embed_metadata_cb,
+                   self.open_folder_cb, self.notify_cb]:
             av.addWidget(cb)
 
         if sys.platform == "win32":
@@ -195,6 +200,15 @@ class SettingsPage(QWidget):
         cook_row.addWidget(make_label("(needed for age-restricted/members-only videos)", color=T("text3")))
         cook_row.addStretch()
         av.addLayout(cook_row)
+
+        cookie_file_row = QHBoxLayout()
+        cookie_file_row.addWidget(make_label("Cookie file (Netscape, optional):"))
+        self.cookie_file_edit = QLineEdit(settings.get("cookie_file", ""))
+        self.cookie_file_edit.setPlaceholderText("Empty = use browser cookies or none")
+        cookie_file_row.addWidget(self.cookie_file_edit, 1)
+        cookie_browse = make_btn("Browse…", "btn_secondary", callback=self._browse_cookie_file)
+        cookie_file_row.addWidget(cookie_browse)
+        av.addLayout(cookie_file_row)
 
         net_row = QHBoxLayout()
         net_row.addWidget(make_label("Rate limit (KB/s, 0 = unlimited):"))
@@ -222,6 +236,45 @@ class SettingsPage(QWidget):
         self.tmpl_edit.setPlaceholderText("%(uploader)s/%(title)s.%(ext)s")
         tmpl_row.addWidget(self.tmpl_edit)
         av.addLayout(tmpl_row)
+
+        av.addWidget(make_label("FFmpeg post-processing (optional):", color=T("text2")))
+        trim_row = QHBoxLayout()
+        trim_row.addWidget(make_label("Trim start:"))
+        self.trim_start_edit = QLineEdit(settings.get("trim_start", ""))
+        self.trim_start_edit.setPlaceholderText("00:00:30")
+        trim_row.addWidget(self.trim_start_edit)
+        trim_row.addWidget(make_label("Trim end:"))
+        self.trim_end_edit = QLineEdit(settings.get("trim_end", ""))
+        self.trim_end_edit.setPlaceholderText("00:02:00")
+        trim_row.addWidget(self.trim_end_edit)
+        av.addLayout(trim_row)
+
+        compress_row = QHBoxLayout()
+        self.compress_cb = QCheckBox("Compress video")
+        self.compress_cb.setChecked(settings.get("compress", False))
+        compress_row.addWidget(self.compress_cb)
+        compress_row.addWidget(make_label("CRF (0–51):"))
+        self.crf_edit = QLineEdit(str(settings.get("compress_crf", 28)))
+        self.crf_edit.setFixedWidth(60)
+        compress_row.addWidget(self.crf_edit)
+        compress_row.addWidget(make_label("Watermark:"))
+        self.watermark_edit = QLineEdit(settings.get("watermark_text", ""))
+        self.watermark_edit.setPlaceholderText("Optional text")
+        compress_row.addWidget(self.watermark_edit, 1)
+        av.addLayout(compress_row)
+
+        convert_row = QHBoxLayout()
+        convert_row.addWidget(make_label("Convert video to:"))
+        self.convert_combo = QComboBox()
+        self.convert_combo.addItems([
+            "None", "MP4", "MKV", "MOV", "WEBM", "AVI", "GIF", "FLV", "WMV", "TS",
+        ])
+        current_convert = str(settings.get("convert_to", "")).upper()
+        self.convert_combo.setCurrentText(current_convert or "None")
+        convert_row.addWidget(self.convert_combo)
+        convert_row.addWidget(make_label("(original file is retained)", color=T("text3")))
+        convert_row.addStretch()
+        av.addLayout(convert_row)
 
         update_row = QHBoxLayout()
         self._update_btn = make_btn("Update yt-dlp", "btn_secondary", callback=self._update_yt_dlp)
@@ -315,6 +368,14 @@ class SettingsPage(QWidget):
         if path:
             self.path_lbl.setText(path)
 
+    def _browse_cookie_file(self):
+        filepath, _ = QFileDialog.getOpenFileName(
+            self, "Select Cookie File", self.cookie_file_edit.text(),
+            "Cookie files (*.txt *.cookies);;All files (*)",
+        )
+        if filepath:
+            self.cookie_file_edit.setText(filepath)
+
     def _update_yt_dlp(self):
         self._update_btn.setEnabled(False)
         self._update_btn.setText("Updating…")
@@ -363,6 +424,8 @@ class SettingsPage(QWidget):
         settings.set("use_download_archive", self.archive_cb.isChecked())
         settings.set("embed_chapters", self.chapters_cb.isChecked())
         settings.set("write_description", self.description_cb.isChecked())
+        settings.set("write_thumbnail", self.write_thumbnail_cb.isChecked())
+        settings.set("embed_metadata", self.embed_metadata_cb.isChecked())
         settings.set("open_folder_after", self.open_folder_cb.isChecked())
         settings.set("notify_on_complete", self.notify_cb.isChecked())
         settings.set("write_subs",     self.subs_cb.isChecked())
@@ -380,6 +443,7 @@ class SettingsPage(QWidget):
         settings.set("cookies_browser", "" if cb == "None" else cb)
 
         settings.set("proxy_url", self.proxy_edit.text().strip())
+        settings.set("cookie_file", self.cookie_file_edit.text().strip())
         settings.set("scheduled_start", self.sched_edit.text().strip())
         settings.set("custom_filename_template", self.tmpl_edit.text().strip())
 
@@ -399,6 +463,13 @@ class SettingsPage(QWidget):
         settings.set("playlist_start",   _int_field(self.pl_start, 1, 1))
         settings.set("playlist_max",     _int_field(self.pl_max,   0, 0))
         settings.set("rate_limit_kbps",  _int_field(self.rate_limit_edit, 0, 0))
+        settings.set("trim_start", self.trim_start_edit.text().strip())
+        settings.set("trim_end", self.trim_end_edit.text().strip())
+        settings.set("compress", self.compress_cb.isChecked())
+        settings.set("compress_crf", min(51, _int_field(self.crf_edit, 28, 0)))
+        settings.set("watermark_text", self.watermark_edit.text().strip())
+        convert = self.convert_combo.currentText()
+        settings.set("convert_to", "" if convert == "None" else convert.lower())
         settings.set("pinterest_naming", self.pinterest_naming_combo.currentText())
         settings.set("pinterest_naming_template", self.pinterest_template_edit.text().strip() or "{id}_{title}")
         settings.set("pinterest_organize_by", self.pinterest_organize_combo.currentText())

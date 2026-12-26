@@ -1,10 +1,15 @@
+import csv
 import json
+import logging
 import threading
 from datetime import datetime
 from typing import List
 
 from .app_utils import atomic_write_json, get_app_data_dir
-from .utils import extract_pinterest_id, get_download_dir, is_pinterest_url
+from .utils import (
+    extract_facebook_id, extract_pinterest_id, fmt_dur, get_download_dir,
+    is_facebook_url, is_pinterest_url,
+)
 
 
 PINTEREST_SETTING_KEYS = (
@@ -56,6 +61,16 @@ class Settings:
             "embed_chapters": False,
             "write_description": False,
             "custom_filename_template": "",
+            "write_thumbnail": False,
+            "embed_metadata": True,
+            "trim_start": "",
+            "trim_end": "",
+            "compress": False,
+            "compress_crf": 28,
+            "watermark_text": "",
+            "convert_to": "",
+            "cookie_file": "",
+            "user_agent": "",
             "open_folder_after": False,
             "notify_on_complete": True,
             "start_with_windows": False,
@@ -136,6 +151,56 @@ class History:
         with self._lock:
             return list(reversed(self._data))
 
+    def remove(self, index: int) -> bool:
+        """Remove one entry using the same reversed order as ``get_all``."""
+        with self._lock:
+            if index < 0 or index >= len(self._data):
+                return False
+            real_index = len(self._data) - 1 - index
+            del self._data[real_index]
+        self.save()
+        return True
+
+    def is_duplicate(self, url: str) -> bool:
+        """Return whether a successful download already exists for ``url``."""
+        with self._lock:
+            return any(
+                entry.get("url") == url and entry.get("status") == "completed"
+                for entry in self._data
+            )
+
+    def export_csv(self, filepath: str) -> bool:
+        """Export the persistent history using the reference application's CSV schema."""
+        try:
+            with self._lock:
+                entries = list(self._data)
+            with open(filepath, "w", newline="", encoding="utf-8") as handle:
+                writer = csv.writer(handle)
+                writer.writerow([
+                    "Date", "Titre", "URL", "Fichier", "Taille (MB)",
+                    "Durée", "Qualité", "Audio", "Succès",
+                ])
+                for entry in reversed(entries):
+                    size = entry.get("filesize", 0) or 0
+                    duration = entry.get("duration", "") or ""
+                    if isinstance(duration, (int, float)) and duration:
+                        duration = fmt_dur(duration)
+                    writer.writerow([
+                        entry.get("timestamp", ""),
+                        entry.get("title", ""),
+                        entry.get("url", ""),
+                        entry.get("final_path", "") or "",
+                        round(size / (1024 * 1024), 1) if size else 0,
+                        duration,
+                        entry.get("quality", "") or "",
+                        "Oui" if entry.get("type") == "audio" else "Non",
+                        "Oui" if entry.get("status") == "completed" else "Non",
+                    ])
+            return True
+        except (OSError, TypeError, ValueError) as exc:
+            logging.error("CSV history export failed: %s", exc)
+            return False
+
     def clear(self):
         with self._lock:
             self._data = []
@@ -147,7 +212,22 @@ class History:
             completed = sum(1 for e in self._data if e.get("status") == "completed")
             failed = total - completed
             total_bytes = sum(e.get("filesize", 0) or 0 for e in self._data)
-        return {"total": total, "completed": completed, "failed": failed, "bytes": total_bytes}
+            audio_count = sum(
+                1 for entry in self._data
+                if entry.get("status") == "completed" and entry.get("type") == "audio"
+            )
+        video_count = completed - audio_count
+        return {
+            "total": total,
+            "completed": completed,
+            "failed": failed,
+            "bytes": total_bytes,
+            "success": completed,
+            "total_size_mb": round(total_bytes / (1024 * 1024), 1),
+            "audio_count": audio_count,
+            "video_count": video_count,
+            "success_rate": round(completed / total * 100, 1) if total else 0,
+        }
 
 settings = Settings()
 history  = History()
@@ -182,6 +262,16 @@ def build_config(dl_type: str, quality: str = None, fmt: str = None, **overrides
         "embed_chapters": settings.get("embed_chapters", False),
         "write_description": settings.get("write_description", False),
         "custom_filename_template": settings.get("custom_filename_template", ""),
+        "write_thumbnail": settings.get("write_thumbnail", False),
+        "embed_metadata": settings.get("embed_metadata", True),
+        "trim_start": settings.get("trim_start", ""),
+        "trim_end": settings.get("trim_end", ""),
+        "compress": settings.get("compress", False),
+        "compress_crf": settings.get("compress_crf", 28),
+        "watermark_text": settings.get("watermark_text", ""),
+        "convert_to": settings.get("convert_to", ""),
+        "cookie_file": settings.get("cookie_file", ""),
+        "user_agent": settings.get("user_agent", ""),
         "open_folder_after": settings.get("open_folder_after", False),
         "clip_start":     "",
         "clip_end":       "",
@@ -207,6 +297,13 @@ def config_for_link(item, config: dict = None) -> dict:
         config = build_config("image" if media_type == "image" else "video")
     else:
         config = dict(config)
+    if is_facebook_url(item.url) or (getattr(item, "video_info", {}) or {}).get("source") == "facebook":
+        config["source"] = "facebook"
+        video_info = getattr(item, "video_info", {}) or {}
+        facebook_id = video_info.get("id") or extract_facebook_id(item.url)
+        if facebook_id:
+            config["facebook_id"] = str(facebook_id)
+        return config
     if not is_pinterest_url(item.url):
         return config
 
