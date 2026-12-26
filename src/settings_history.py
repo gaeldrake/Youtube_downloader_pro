@@ -54,6 +54,9 @@ class Settings:
             "sponsorblock":   False,
             "sponsorblock_categories": ["sponsor", "selfpromo", "interaction"],
             "auto_paste":     True,
+            # Opt-in clipboard auto-download in the floating window.  The
+            # existing auto_paste setting only adds links to the media queue.
+            "auto_download":  False,
             "embed_thumbnail": True,
             "write_subs":     False,
             "sub_langs":      ["en"],

@@ -29,10 +29,12 @@ from .settings_history import build_config, config_for_link, settings
 from .themes import T, build_stylesheet
 from .ui_helpers import make_btn, make_label, sep
 from .utils import (
-    AUDIO_FORMATS, AUDIO_QUALITIES, fmt_dur, fmt_views,
+    AUDIO_FORMATS, AUDIO_QUALITIES, extract_facebook_id, extract_instagram_id,
+    extract_pinterest_id, extract_video_id, fmt_dur, fmt_views,
     get_available_audio_languages, get_available_video_qualities,
-    is_instagram_profile_url, is_instagram_url, is_pinterest_url, validate_url,
-    VIDEO_FORMATS, VIDEO_QUALITIES,
+    is_facebook_url, is_instagram_profile_url, is_instagram_url, is_pinterest_url,
+    is_playlist_url,
+    normalize_instagram_url, validate_url, VIDEO_FORMATS, VIDEO_QUALITIES,
 )
 
 
@@ -389,6 +391,12 @@ class FloatWindow(QWidget):
         self._drag_pos       = QPoint()
         self._dragging       = False
         self._last_clip      = ""
+        self._auto_download_enabled = bool(settings.get("auto_download", False))
+        # Pending metadata lookups are keyed by the stable LinkQueue ID.  The
+        # requested set also prevents a removed queue item from being downloaded
+        # again every time the same clipboard text is polled.
+        self._auto_download_pending: dict[str, LinkItem] = {}
+        self._auto_download_requested: set[str] = set()
         self._current_link: Optional[LinkItem] = None
         self._content_widget: Optional[QWidget] = None
         self._mode = "mini"
@@ -503,6 +511,8 @@ class FloatWindow(QWidget):
         self._batch_config = {}
         panel = QuickMainContent(queue=link_queue)
         panel.url_submitted.connect(self._on_url_submitted)
+        panel.auto_download_toggled.connect(self._on_auto_download_toggled)
+        panel.set_auto_download(getattr(self, "_auto_download_enabled", False))
         panel.category_requested.connect(self._show_category)
         panel.main_requested.connect(self._show_main_app)
         panel.close_requested.connect(self.hide)
@@ -544,6 +554,125 @@ class FloatWindow(QWidget):
     def _on_url_submitted(self, url: str):
         link_queue.add(url)
 
+    @staticmethod
+    def _auto_download_key(url: str) -> str:
+        """Return a stable key for duplicate suppression within this window."""
+        if is_instagram_url(url):
+            identity = (
+                extract_instagram_id(url) or normalize_instagram_url(url) or url.strip()
+            )
+            return f"instagram:{identity}"
+        if is_facebook_url(url):
+            return f"facebook:{extract_facebook_id(url) or url.strip()}"
+        if is_pinterest_url(url):
+            return f"pinterest:{extract_pinterest_id(url) or url.strip()}"
+        video_id = extract_video_id(url)
+        if video_id:
+            return f"youtube:{video_id}"
+        return url.strip()
+
+    def _find_auto_download_link(self, url: str, vid: Optional[str] = None):
+        """Find the queue item created for *url*, including duplicate adds."""
+        try:
+            items = link_queue.get_all()
+        except (AttributeError, TypeError):
+            return None
+        if vid:
+            for item in items:
+                if item.video_id == vid:
+                    return item
+        candidates = {url.strip()}
+        normalized = normalize_instagram_url(url)
+        if normalized:
+            candidates.add(normalized)
+        if not url.lower().startswith(("http://", "https://")):
+            candidates.add("https://" + url.strip())
+        key = self._auto_download_key(url)
+        for item in items:
+            if item.is_playlist:
+                continue
+            if item.url in candidates or self._auto_download_key(item.url) == key:
+                return item
+        return None
+
+    def _request_auto_download(self, url: str, vid: Optional[str] = None):
+        if not getattr(self, "_auto_download_enabled", False):
+            return
+        if is_playlist_url(url):
+            self._toast("Auto-download: select playlist items manually", T("warning"))
+            return
+        key = self._auto_download_key(url)
+        requested = getattr(self, "_auto_download_requested", None)
+        if requested is None:
+            requested = set()
+            self._auto_download_requested = requested
+        item = self._find_auto_download_link(url, vid)
+        if item is None or key in requested or item.video_id in requested:
+            return
+        requested.add(key)
+        requested.add(item.video_id)
+        pending = getattr(self, "_auto_download_pending", None)
+        if pending is None:
+            pending = {}
+            self._auto_download_pending = pending
+        pending[item.video_id] = item
+        self._process_auto_downloads()
+
+    def _process_auto_downloads(self):
+        """Launch requested links once their metadata is available."""
+        if not getattr(self, "_auto_download_enabled", False):
+            pending = getattr(self, "_auto_download_pending", None)
+            if pending is not None:
+                pending.clear()
+            return
+        pending = getattr(self, "_auto_download_pending", None)
+        if not pending:
+            return
+        try:
+            items = link_queue.get_all()
+        except (AttributeError, TypeError):
+            return
+        by_id = {item.video_id: item for item in items}
+        for vid, _original in list(pending.items()):
+            item = by_id.get(vid)
+            if item is None:
+                pending.pop(vid, None)
+                continue
+            if item.status in (LinkStatus.PENDING, LinkStatus.PROCESSING):
+                continue
+            pending.pop(vid, None)
+            if item.status == LinkStatus.FAILED:
+                self._toast("Auto-download failed — see Failed", T("error"))
+                continue
+            if item.status != LinkStatus.AVAILABLE:
+                continue
+            if item.is_playlist:
+                # A copied playlist must never turn into an unattended bulk
+                # download; leave it available for the existing selector.
+                self._toast("Auto-download: select playlist items manually", T("warning"))
+                continue
+            get_all = getattr(download_manager, "get_all", None)
+            if callable(get_all) and any(dl.url == item.url for dl in get_all()):
+                link_queue.remove(item.video_id)
+                continue
+            media_type = (item.video_info or {}).get("media_type")
+            config = build_config("image" if media_type == "image" else "video")
+            self._enqueue_link(item, config)
+
+    def _on_auto_download_toggled(self, enabled: bool):
+        enabled = bool(enabled)
+        self._auto_download_enabled = enabled
+        settings.set("auto_download", enabled)
+        if not enabled:
+            pending = getattr(self, "_auto_download_pending", None)
+            if pending is not None:
+                pending.clear()
+        self._toast(
+            "Auto-download enabled — copy a media URL" if enabled
+            else "Auto-download disabled",
+            T("success") if enabled else T("text2"),
+        )
+
     def _on_queue_update(self):
         if self._mode == "mini":
             if isinstance(self._content_widget, QuickMainContent):
@@ -557,6 +686,7 @@ class FloatWindow(QWidget):
                 if self._current_link is None
                 or link.video_id != self._current_link.video_id
             ]))
+        self._process_auto_downloads()
 
     def _show_next_available(self):
         # Kept for callers of the former automatic-open behavior. The
@@ -869,7 +999,8 @@ class FloatWindow(QWidget):
         self._switch_to_mini()
 
     def _on_clipboard_changed(self):
-        if not settings.get("auto_paste"):
+        auto_download = bool(getattr(self, "_auto_download_enabled", False))
+        if not (settings.get("auto_paste") or auto_download):
             return
         try:
             clip = QApplication.clipboard().text()
@@ -879,10 +1010,20 @@ class FloatWindow(QWidget):
             return
         self._last_clip = clip
         url = clip.strip()
-        if validate_url(url):
-            vid = link_queue.add(url)
-            if vid and not self.isVisible():
-                self.show()
+        if not validate_url(url) or is_instagram_profile_url(url):
+            return
+        if auto_download and not is_playlist_url(url):
+            requested = getattr(self, "_auto_download_requested", set())
+            if self._auto_download_key(url) in requested:
+                return
+        # Keep the existing auto-paste behavior, but use the same queue item
+        # as the source for automatic downloads.  This avoids a second
+        # metadata request and preserves all source-specific configuration.
+        vid = link_queue.add(url)
+        if auto_download:
+            self._request_auto_download(url, vid)
+        if vid and not self.isVisible():
+            self.show()
 
     def eventFilter(self, watched, event):
         is_drag_handle = (

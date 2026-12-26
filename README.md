@@ -40,6 +40,7 @@ YouTube Downloader Pro est conçu pour ceux qui veulent :
 - gérer plusieurs téléchargements en parallèle ;
 - suivre la progression, la vitesse et le temps restant ;
 - reprendre ou annuler des téléchargements ;
+- activer **Auto-download** dans la fenêtre flottante pour télécharger automatiquement une URL de média unique copiée dans le presse-papiers ;
 - accéder rapidement à une URL depuis une petite fenêtre toujours au premier plan ;
 - conserver une file de travail entre deux lancements de l’application.
 
@@ -360,11 +361,13 @@ Utilisez l’un de ces chemins :
 
 Le bouton **✕** des vues de liens masque la fenêtre flottante sans quitter l’application. Le bouton **MAIN** ramène la fenêtre principale au premier plan.
 
+Le bouton **Auto-download** est désactivé par défaut. Quand il est activé, copier une URL de média unique lance automatiquement son téléchargement après récupération des métadonnées, avec les réglages vidéo par défaut. Le bouton fonctionne même si **Auto-detect clipboard URLs** est désactivé. Les doublons de la même URL dans la session sont ignorés, les profils Instagram ne sont jamais lancés et les playlists restent dans la file pour une sélection manuelle.
+
 ### Vues disponibles
 
 | Vue | Contenu et actions |
 |---|---|
-| Mini | Champ d’URL, détection du presse-papiers, compteurs Available/Pending/Failed |
+| Mini | Champ d’URL, détection du presse-papiers, bouton **Auto-download ON/OFF**, compteurs Available/Pending/Failed |
 | Available | Sélection d’une vidéo prête à être téléchargée |
 | Pending | Links en attente ou en cours de récupération d’informations |
 | Failed | Erreurs, réessai et suppression |
@@ -448,7 +451,8 @@ La page de réglages est organisée en sections :
 | Video quality / format | Valeurs par défaut pour les nouvelles vidéos |
 | Audio quality / format | Valeurs par défaut pour les nouvelles pistes audio |
 | Concurrent downloads | Nombre maximal de workers, de 1 à 6 |
-| Auto-detect clipboard URLs | Ajoute automatiquement les URLs YouTube, Facebook, Instagram ou Pinterest copiées |
+| Auto-detect clipboard URLs | Ajoute automatiquement les URLs YouTube, Facebook, Instagram ou Pinterest copiées à la file |
+| Auto-download (fenêtre flottante) | Bouton **ON/OFF**, désactivé par défaut ; télécharge automatiquement les médias uniques copiés après extraction des métadonnées. Les playlists restent à sélectionner manuellement |
 | Theme | Choix de la palette graphique |
 | Download Subtitles | Active la récupération des sous-titres |
 | Subtitle languages | Langues à demander à yt-dlp |
