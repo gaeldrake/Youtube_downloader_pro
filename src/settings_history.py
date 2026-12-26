@@ -7,8 +7,18 @@ from typing import List
 
 from .app_utils import atomic_write_json, get_app_data_dir
 from .utils import (
-    extract_facebook_id, extract_pinterest_id, fmt_dur, get_download_dir,
-    is_facebook_url, is_pinterest_url,
+    extract_facebook_id, extract_instagram_id, extract_pinterest_id, fmt_dur,
+    get_download_dir, instagram_kind, is_facebook_url, is_instagram_url,
+    is_pinterest_url,
+)
+
+
+INSTAGRAM_SETTING_KEYS = (
+    "instagram_profile_limit",
+    "instagram_retries",
+    "instagram_max_filesize_mb",
+    "instagram_save_metadata",
+    "instagram_save_thumbnail",
 )
 
 
@@ -84,6 +94,11 @@ class Settings:
             "pinterest_board_limit": 100,
             "pinterest_timeout": 30,
             "pinterest_max_filesize": 0,
+            "instagram_profile_limit": 0,
+            "instagram_retries": 3,
+            "instagram_max_filesize_mb": 0,
+            "instagram_save_metadata": False,
+            "instagram_save_thumbnail": False,
         }
         self._lock = threading.Lock()
         self._data = self._load()
@@ -285,8 +300,13 @@ def pinterest_settings() -> dict:
     return {key: settings.get(key) for key in PINTEREST_SETTING_KEYS}
 
 
+def instagram_settings() -> dict:
+    """Return frozen Instagram options shared by all entry points."""
+    return {key: settings.get(key) for key in INSTAGRAM_SETTING_KEYS}
+
+
 def config_for_link(item, config: dict = None) -> dict:
-    """Build a download config without losing Pinterest media metadata.
+    """Build a download config without losing Pinterest/Instagram metadata.
 
     ``item`` is normally a LinkItem.  The function deliberately accepts any
     object with ``url`` and ``video_info`` so history redownloads can use it too.
@@ -303,6 +323,20 @@ def config_for_link(item, config: dict = None) -> dict:
         facebook_id = video_info.get("id") or extract_facebook_id(item.url)
         if facebook_id:
             config["facebook_id"] = str(facebook_id)
+        return config
+    video_info = getattr(item, "video_info", {}) or {}
+    if is_instagram_url(item.url) or video_info.get("source") == "instagram":
+        config["source"] = "instagram"
+        config["instagram_kind"] = (
+            video_info.get("kind") or instagram_kind(item.url) or "post"
+        )
+        config["instagram_username"] = video_info.get("username", "")
+        config["instagram_data"] = video_info.get("instagram")
+        for key, value in instagram_settings().items():
+            config.setdefault(key, value)
+        instagram_id = video_info.get("id") or extract_instagram_id(item.url)
+        if instagram_id:
+            config["instagram_id"] = str(instagram_id)
         return config
     if not is_pinterest_url(item.url):
         return config

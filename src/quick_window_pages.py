@@ -20,7 +20,8 @@ from .ui_helpers import empty_state, make_btn, make_label, sep
 from .utils import (
     AUDIO_FORMATS, AUDIO_QUALITIES, VIDEO_FORMATS, VIDEO_QUALITIES,
     fmt_dur, fmt_views, get_available_audio_languages,
-    get_available_video_qualities, is_facebook_url, is_pinterest_url, validate_url,
+    get_available_video_qualities, is_facebook_url, is_instagram_profile_url,
+    is_instagram_url, is_pinterest_url, validate_url,
 )
 
 
@@ -99,7 +100,7 @@ class QuickMainContent(QFrame):
 
         self._url_edit = QLineEdit()
         self._url_edit.setObjectName("url_bar")
-        self._url_edit.setPlaceholderText("Paste a YouTube, Pinterest or Facebook URL and press Enter…")
+        self._url_edit.setPlaceholderText("Paste a YouTube, Pinterest, Facebook or Instagram media URL…")
         self._url_edit.setFixedHeight(38)
         self._url_edit.returnPressed.connect(self._submit)
         layout.addWidget(self._url_edit)
@@ -131,8 +132,11 @@ class QuickMainContent(QFrame):
         url = self._url_edit.text().strip()
         if not url:
             return
+        if is_instagram_profile_url(url):
+            self._set_status("ℹ Profile URLs are not media; use the profile action", T("info"))
+            return
         if not validate_url(url):
-            self._set_status("⚠ Not a valid YouTube, Pinterest or Facebook URL", T("warning"))
+            self._set_status("⚠ Not a valid supported media URL", T("warning"))
             return
         self._url_edit.clear()
         self._set_status("✓ Added to the queue", T("success"))
@@ -208,7 +212,7 @@ class QuickCategoryContent(QFrame):
         _clear_layout(self.list_layout)
         if not items:
             messages = {
-                "available": ("✓", "No available media", "Copy a YouTube, Pinterest or Facebook URL to add one"),
+                "available": ("✓", "No available media", "Copy a supported media URL to add one"),
                 "pending": ("⟳", "No links being processed", ""),
                 "failed": ("✕", "No failed links", ""),
             }
@@ -255,6 +259,9 @@ class QuickCategoryContent(QFrame):
                 meta = "📌 Pinterest video"
             elif is_facebook_url(item.url):
                 meta = f"🎬 Facebook  |  {fmt_dur(item.duration)}  |  {fmt_views(item.views)} views"
+            elif is_instagram_url(item.url):
+                kind = (item.video_info or {}).get("kind") or "post"
+                meta = f"📸 Instagram {kind}  |  {fmt_dur(item.duration)}  |  {fmt_views(item.views)} views"
             else:
                 meta = f"{fmt_dur(item.duration)}  |  {fmt_views(item.views)} views"
             if item.channel and not (item.is_playlist and is_pinterest_url(item.url)):
@@ -332,6 +339,8 @@ class QuickOptionsContent(QFrame):
             meta = f"Playlist  |  {item.playlist_count} videos"
         else:
             source = "Facebook  |  " if is_facebook_url(item.url) else ""
+            if is_instagram_url(item.url):
+                source = f"Instagram {(item.video_info or {}).get('kind', 'post')}  |  "
             meta = f"{source}{fmt_dur(item.duration)}  |  {fmt_views(item.views)} views"
             if item.channel:
                 meta += f"  |  {item.channel[:28]}"
@@ -360,6 +369,14 @@ class QuickOptionsContent(QFrame):
         quick_row.addWidget(video_button)
         quick_row.addWidget(audio_button)
         layout.addLayout(quick_row)
+        if is_instagram_url(item.url):
+            thumbnail_button = make_btn(
+                "THUMBNAIL ONLY", "btn_secondary",
+                callback=lambda _checked=False: self.download_requested.emit(
+                    build_config("video", thumbnail_only=True)),
+            )
+            thumbnail_button.setFixedHeight(32)
+            layout.addWidget(thumbnail_button)
         layout.addWidget(sep())
 
         self.video_quality = QComboBox()

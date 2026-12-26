@@ -11,7 +11,7 @@ from ..link_queue import LinkItem
 from ..settings_history import build_config, config_for_link, history, settings
 from ..themes import T
 from ..ui_helpers import empty_state, make_btn, make_label, scroll_area
-from ..utils import fmt_bytes, validate_url
+from ..utils import fmt_bytes, is_instagram_profile_url, validate_url
 
 
 class HistoryPage(QWidget):
@@ -40,7 +40,7 @@ class HistoryPage(QWidget):
         filt_row.addWidget(self.search, stretch=2)
 
         self.type_filter = QComboBox()
-        self.type_filter.addItems(["All Types", "Video", "Audio", "Image"])
+        self.type_filter.addItems(["All Types", "Video", "Audio", "Image", "Thumbnail", "Profile"])
         self.type_filter.currentIndexChanged.connect(self.refresh)
         filt_row.addWidget(self.type_filter)
 
@@ -72,9 +72,12 @@ class HistoryPage(QWidget):
         if type_f != "all types":
             def entry_type(entry):
                 requested = (entry.get("type") or "").lower()
+                media_type = (entry.get("media_type") or "").lower()
+                if media_type in ("thumbnail", "profile"):
+                    return media_type
                 if requested in ("video", "audio", "image"):
                     return requested
-                return (entry.get("media_type") or requested or "video").lower()
+                return media_type or requested or "video"
             entries = [e for e in entries if entry_type(e) == type_f]
 
         status_f = self.status_filter.currentText()
@@ -116,6 +119,8 @@ class HistoryPage(QWidget):
             meta += "  ·  PINTEREST"
         elif entry.get("source") == "facebook":
             meta += "  ·  FACEBOOK"
+        elif entry.get("source") == "instagram":
+            meta += "  ·  INSTAGRAM"
         if (entry.get("media_type") == "image"
                 and str(display_type).lower() != "image"):
             meta += "  ·  IMAGE"
@@ -139,11 +144,18 @@ class HistoryPage(QWidget):
 
     def _redownload(self, entry: dict):
         url = entry.get("url", "")
+        if is_instagram_profile_url(url) or entry.get("media_type") == "profile":
+            QMessageBox.information(
+                self, "Instagram profile",
+                "Use “Instagram profile…” on the Start page for profile downloads.",
+            )
+            return
         if not url or not validate_url(url):
             QMessageBox.warning(self, "Cannot Redownload", "Original URL is missing or invalid.")
             return
+        is_thumbnail = entry.get("type") == "thumbnail" or entry.get("media_type") == "thumbnail"
         cfg = build_config(
-            entry.get("type", "video") or "video",
+            "video" if is_thumbnail else (entry.get("type", "video") or "video"),
             quality=entry.get("quality") or None,
             fmt=entry.get("format") or None,
         )
@@ -157,12 +169,20 @@ class HistoryPage(QWidget):
             },
         )
         cfg = config_for_link(link, cfg)
+        if is_thumbnail:
+            cfg["thumbnail_only"] = True
         if entry.get("media_type"):
             cfg["media_type"] = entry["media_type"]
         if entry.get("pin_id"):
             cfg["pin_id"] = entry["pin_id"]
         if entry.get("facebook_id"):
             cfg["facebook_id"] = entry["facebook_id"]
+        if entry.get("instagram_id"):
+            cfg["instagram_id"] = entry["instagram_id"]
+        if entry.get("instagram_kind"):
+            cfg["instagram_kind"] = entry["instagram_kind"]
+        if entry.get("instagram_username"):
+            cfg["instagram_username"] = entry["instagram_username"]
         if entry.get("duration"):
             cfg["duration"] = entry["duration"]
         dl_item = DLItem(
