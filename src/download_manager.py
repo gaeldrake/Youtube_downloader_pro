@@ -14,13 +14,22 @@ import yt_dlp
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from .app_utils import atomic_write_json, check_disk_space, get_app_data_dir
+from .instagram import (
+    InstagramCancelled, apply_instagram_network_options,
+    download_instagram_thumbnail,
+)
 from .media_processing import MediaProcessingError, apply_post_processing
 from .pinterest import PinterestEngine, PinterestCancelled, PinterestPaused
-from .settings_history import history, pinterest_settings, settings
+from .settings_history import (
+    history, instagram_settings, pinterest_settings, settings,
+)
 from .utils import (
     DEFAULT_USER_AGENT, _cleanup_partials, _is_retryable, _parse_timecode,
-    _friendly_error, build_audio_format_selector, extract_facebook_id, extract_pinterest_id,
-    fmt_bytes, get_download_dir, is_facebook_url, is_pinterest_url,
+    _friendly_error, build_audio_format_selector, extract_facebook_id,
+    extract_instagram_id, extract_pinterest_id, fmt_bytes, get_download_dir,
+    instagram_kind, is_facebook_url, is_instagram_profile_url, is_instagram_url,
+    is_pinterest_url,
+    normalize_instagram_url, parse_human_bytes,
 )
 
 
@@ -34,12 +43,23 @@ def _dlitem_to_dict(item: "DLItem") -> dict:
     }
 
 def _dict_to_dlitem(d: dict) -> "DLItem":
+    if is_instagram_profile_url(d.get("url", "")):
+        raise ValueError("Instagram profile URLs cannot be restored as media downloads")
     config = d.get("config") or {}
     if not isinstance(config, dict):
         config = {}
     if is_facebook_url(d.get("url", "")):
         config = dict(config)
         config.setdefault("source", "facebook")
+    elif is_instagram_url(d.get("url", "")) or config.get("source") == "instagram":
+        config = dict(config)
+        config.setdefault("source", "instagram")
+        config.setdefault(
+            "instagram_kind", d.get("instagram_kind") or instagram_kind(d.get("url", "")) or "post",
+        )
+        instagram_id = config.get("instagram_id") or extract_instagram_id(d.get("url", ""))
+        if instagram_id:
+            config["instagram_id"] = str(instagram_id)
     return DLItem(
         id=d.get("id") or str(uuid.uuid4()),
         url=d["url"], title=d.get("title", "") or "",
@@ -125,9 +145,50 @@ class DownloadWorker:
         item = self.item
         if self._cancelled:
             return False, "Cancelled by user", 0, ""
+        if is_instagram_profile_url(item.url):
+            return False, "Instagram profiles require the separate profile download action", 0, ""
 
         if is_pinterest_url(item.url) or item.config.get("source") == "pinterest":
             return self._do_pinterest_download()
+
+        instagram = is_instagram_url(item.url) or item.config.get("source") == "instagram"
+        if instagram:
+            if is_instagram_profile_url(item.url):
+                return False, "Instagram profiles require the separate profile download action", 0, ""
+            item.url = normalize_instagram_url(item.url) or item.url
+            item.config = dict(item.config)
+            item.config["source"] = "instagram"
+            item.config.setdefault(
+                "instagram_kind", instagram_kind(item.url) or "post",
+            )
+            for key, value in instagram_settings().items():
+                item.config.setdefault(key, value)
+            instagram_id = item.config.get("instagram_id") or extract_instagram_id(item.url)
+            if instagram_id:
+                item.config["instagram_id"] = str(instagram_id)
+            if item.config.get("thumbnail_only"):
+                try:
+                    result = download_instagram_thumbnail(
+                        item.url, item.save_path, config=item.config,
+                        cancel_flag=lambda: self._cancelled, yt_dlp_module=yt_dlp,
+                    )
+                except InstagramCancelled:
+                    return False, "Cancelled by user", 0, ""
+                except Exception as exc:
+                    return False, _friendly_error(str(exc)), 0, ""
+                info = result.get("info") or {}
+                if not item.title and info.get("title"):
+                    item.title = info["title"]
+                item.config["duration"] = info.get("duration") or item.config.get("duration", 0)
+                item.config["thumbnail"] = info.get("thumbnail") or item.config.get("thumbnail", "")
+                if info.get("id"):
+                    item.config["media_id"] = str(info["id"])
+                    item.config["instagram_id"] = str(info["id"])
+                item.config["instagram_username"] = (
+                    item.config.get("instagram_username")
+                    or info.get("uploader") or info.get("channel") or ""
+                )
+                return True, "", result.get("filesize", 0), result.get("final_path", "")
 
         # Facebook uses the same yt-dlp pipeline as YouTube.  Keep the source
         # explicit so persisted jobs and history redownloads remain recognizable.
@@ -234,11 +295,28 @@ class DownloadWorker:
         if use_archive:
             opts["download_archive"] = str(Path(item.save_path) / ".downloaded_archive.txt")
 
-        if rate_limit_kbps and rate_limit_kbps > 0:
-            opts["ratelimit"] = int(rate_limit_kbps) * 1024
+        if rate_limit_kbps:
+            parsed_rate = parse_human_bytes(rate_limit_kbps)
+            if parsed_rate:
+                if isinstance(rate_limit_kbps, str) and re.search(r"[A-Za-z]", rate_limit_kbps):
+                    opts["ratelimit"] = parsed_rate
+                else:
+                    # Numeric settings values are KiB/s.
+                    opts["ratelimit"] = parsed_rate * 1024
 
         if proxy_url:
             opts["proxy"] = proxy_url
+
+        if instagram:
+            # Instagram needs a browser-like Referer in addition to the
+            # shared proxy/cookie/rate-limit settings.  Keep this on the same
+            # yt-dlp options dictionary so audio and batch jobs are identical.
+            opts = apply_instagram_network_options(opts, cfg)
+            opts["noplaylist"] = not is_playlist
+            if cfg.get("instagram_save_metadata"):
+                opts["writeinfojson"] = True
+            if cfg.get("instagram_save_thumbnail"):
+                opts["writethumbnail"] = True
 
         if write_desc:
             opts["writedescription"] = True
@@ -309,6 +387,12 @@ class DownloadWorker:
             elif embed_chapters:
                 pp.append({"key": "FFmpegMetadata", "add_chapters": True, "add_metadata": True})
 
+        if instagram and cfg.get("instagram_save_metadata"):
+            metadata_pp = next((pp_item for pp_item in pp if pp_item.get("key") == "FFmpegMetadata"), None)
+            if metadata_pp is not None:
+                metadata_pp["add_metadata"] = True
+            else:
+                pp.append({"key": "FFmpegMetadata", "add_metadata": True})
         opts["postprocessors"] = pp
 
         filesize   = 0
@@ -355,6 +439,17 @@ class DownloadWorker:
         item.config["thumbnail"] = info.get("thumbnail") or item.config.get("thumbnail", "")
         if info.get("id"):
             item.config["media_id"] = str(info["id"])
+        if item.config.get("source") == "instagram":
+            item.config["instagram_id"] = str(
+                info.get("id") or item.config.get("instagram_id") or extract_instagram_id(item.url) or ""
+            )
+            item.config["instagram_kind"] = (
+                item.config.get("instagram_kind") or instagram_kind(item.url) or "post"
+            )
+            item.config["instagram_username"] = (
+                item.config.get("instagram_username")
+                or info.get("uploader") or info.get("channel") or ""
+            )
 
         requested_files = [
             download["filepath"] for download in info.get("requested_downloads") or []
@@ -685,22 +780,31 @@ class DownloadManager(QObject):
             return
 
         cfg = item.config
+        thumbnail_only = bool(cfg.get("thumbnail_only"))
         history.add({
             "title":       item.title,
             "url":         item.url,
-            "type":        cfg.get("type", "video"),
-            "quality":     cfg.get("quality", ""),
-            "format":      cfg.get("format", ""),
+            "type":        "thumbnail" if thumbnail_only else cfg.get("type", "video"),
+            "quality":     "thumbnail" if thumbnail_only else cfg.get("quality", ""),
+            "format":      (
+                Path(final_path).suffix.lstrip(".") if thumbnail_only and final_path
+                else cfg.get("format", "")
+            ),
             "status":      "completed" if ok else "failed",
             "filesize":    filesize,
             "is_playlist": item.is_playlist,
             "source":      cfg.get("source", "youtube"),
-            "media_type":  cfg.get("media_type", cfg.get("type", "video")),
+            "media_type":  "thumbnail" if thumbnail_only else cfg.get("media_type", cfg.get("type", "video")),
             "pin_id":      cfg.get("pin_id", ""),
             "facebook_id": cfg.get(
                 "facebook_id",
                 cfg.get("media_id", "") if cfg.get("source") == "facebook" else "",
             ),
+            "instagram_id": cfg.get("instagram_id") or (
+                cfg.get("media_id", "") if cfg.get("source") == "instagram" else ""
+            ),
+            "instagram_kind": cfg.get("instagram_kind", ""),
+            "instagram_username": cfg.get("instagram_username", ""),
             "duration":    cfg.get("duration", ""),
             "final_path":  final_path,
             "error":       error if not ok else "",
@@ -724,6 +828,8 @@ class DownloadManager(QObject):
                     worker.cancel()
 
     def enqueue(self, item: DLItem):
+        if is_instagram_profile_url(item.url):
+            raise ValueError("Instagram profile URLs require the profile download action")
         if is_facebook_url(item.url) or item.config.get("source") == "facebook":
             if not re.match(r'^https?://', item.url, re.I):
                 item.url = "https://" + item.url.strip()
@@ -732,6 +838,22 @@ class DownloadManager(QObject):
             facebook_id = item.config.get("facebook_id") or extract_facebook_id(item.url)
             if facebook_id:
                 item.config["facebook_id"] = str(facebook_id)
+        elif is_instagram_url(item.url) or item.config.get("source") == "instagram":
+            if is_instagram_profile_url(item.url):
+                raise ValueError("Instagram profile URLs require the profile download action")
+            if not re.match(r'^https?://', item.url, re.I):
+                item.url = "https://" + item.url.strip()
+            item.url = normalize_instagram_url(item.url) or item.url
+            item.config = dict(item.config)
+            item.config["source"] = "instagram"
+            item.config.setdefault(
+                "instagram_kind", instagram_kind(item.url) or "post",
+            )
+            for key, value in instagram_settings().items():
+                item.config.setdefault(key, value)
+            instagram_id = item.config.get("instagram_id") or extract_instagram_id(item.url)
+            if instagram_id:
+                item.config["instagram_id"] = str(instagram_id)
         elif is_pinterest_url(item.url):
             if not re.match(r'^https?://', item.url, re.I):
                 item.url = "https://" + item.url.strip()

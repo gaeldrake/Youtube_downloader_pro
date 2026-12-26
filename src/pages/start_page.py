@@ -1,24 +1,31 @@
+import threading
 from typing import Optional
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QFileDialog, QFrame, QHBoxLayout, QLineEdit, QMessageBox, QTextEdit,
-    QVBoxLayout, QWidget,
+    QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLineEdit, QMessageBox,
+    QTextEdit, QVBoxLayout, QWidget,
 )
 
+from ..instagram import download_instagram_profile
 from ..link_queue import link_queue
-from ..settings_history import history
+from ..settings_history import history, instagram_settings, settings
 from ..themes import T
 from ..ui_helpers import make_btn, make_label, pill
-from ..utils import validate_url
+from ..utils import is_instagram_profile_url, validate_url
 
 
 class StartPage(QWidget):
     open_float_requested = Signal()
+    profile_finished = Signal(bool, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._url_entry: Optional[QLineEdit] = None
+        self._profile_button = None
+        self.profile_finished.connect(
+            self._on_profile_finished, Qt.ConnectionType.QueuedConnection,
+        )
         self._build()
 
     def _build(self):
@@ -40,7 +47,7 @@ class StartPage(QWidget):
 
         sub = make_label(
             "Open the floating download window to quickly paste and download media.\n"
-            "YouTube, Pinterest and Facebook URLs copied to the clipboard are detected automatically.\n"
+            "YouTube, Pinterest, Facebook and Instagram media URLs are detected automatically.\n"
             "You can also paste a link here, drag-and-drop links, or use batch import.",
             color=T("text2"))
         sub.setAlignment(Qt.AlignmentFlag.AlignCenter); sub.setWordWrap(True)
@@ -51,12 +58,18 @@ class StartPage(QWidget):
         )
         open_float_btn.setFixedHeight(44)
         c_layout.addWidget(open_float_btn)
+        self._profile_button = make_btn(
+            "Instagram profile…", "btn_secondary",
+            callback=self._download_profile,
+        )
+        self._profile_button.setFixedHeight(36)
+        c_layout.addWidget(self._profile_button)
         c_layout.addSpacing(8)
 
         url_row = QHBoxLayout()
         self._url_entry = QLineEdit()
         self._url_entry.setObjectName("url_bar")
-        self._url_entry.setPlaceholderText("YouTube, Pinterest or Facebook URL  (Ctrl+L to focus)")
+        self._url_entry.setPlaceholderText("YouTube, Pinterest, Facebook or Instagram media URL")
         self._url_entry.setFixedHeight(46)
         self._url_entry.returnPressed.connect(self._on_submit)
         url_row.addWidget(self._url_entry)
@@ -76,7 +89,7 @@ class StartPage(QWidget):
         c_layout.addWidget(shortcut_hint)
 
         tips_row = QHBoxLayout()
-        for tip in ["Video", "Playlist", "Pinterest", "Facebook", "Boards / Images"]:
+        for tip in ["Video", "Playlist", "Pinterest", "Facebook", "Instagram", "Boards / Images"]:
             tips_row.addWidget(pill("✓ " + tip, "success"))
         c_layout.addLayout(tips_row)
 
@@ -121,8 +134,11 @@ class StartPage(QWidget):
         url = self._url_entry.text().strip()
         if not url:
             return
+        if is_instagram_profile_url(url):
+            self._set_status("ℹ Profile URL: use “Instagram profile…” instead", T("info"))
+            return
         if not validate_url(url):
-            self._set_status("⚠ Not a valid YouTube, Pinterest or Facebook URL", T("warning"))
+            self._set_status("⚠ Not a valid supported media URL", T("warning"))
             return
         result = link_queue.add(url)
         if result:
@@ -131,15 +147,93 @@ class StartPage(QWidget):
         else:
             self._set_status("ℹ Already in queue", T("info"))
 
+    def _record_profile_history(self, value: str, result=None, error: str = ""):
+        try:
+            history.add({
+                "title": f"Instagram profile {value}",
+                "url": value, "type": "video", "quality": "profile",
+                "format": "", "status": "completed" if result is not None else "failed",
+                "filesize": 0, "is_playlist": False, "source": "instagram",
+                "media_type": "profile",
+                "instagram_id": "", "instagram_kind": "profile",
+                "instagram_username": (result or {}).get("username", ""),
+                "duration": "", "final_path": (result or {}).get("output_dir", ""),
+                "error": error,
+            })
+        except Exception:
+            # A history filesystem error must not hide the profile result.
+            pass
+
+    def _download_profile(self):
+        value, accepted = QInputDialog.getText(
+            self, "Instagram profile", "Username or public profile URL:",
+        )
+        if not accepted or not value.strip():
+            return
+        value = value.strip()
+        output_dir = QFileDialog.getExistingDirectory(
+            self, "Instagram profile output", settings.get("download_path"),
+        )
+        if not output_dir:
+            return
+        answer = QMessageBox.question(
+            self, "Instagram profile",
+            f"Download public videos from {value}? This may download many files.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        config = instagram_settings()
+        config.update({
+            "user_agent": settings.get("user_agent", ""),
+            "proxy_url": settings.get("proxy_url", ""),
+            "cookies_browser": settings.get("cookies_browser", ""),
+            "cookie_file": settings.get("cookie_file", ""),
+            "rate_limit_kbps": settings.get("rate_limit_kbps", 0),
+        })
+        self._profile_button.setEnabled(False)
+        self._profile_button.setText("Downloading profile…")
+        self._set_status("Downloading public Instagram videos…", T("info"))
+
+        def worker():
+            try:
+                result = download_instagram_profile(value, output_dir, config=config)
+                message = (
+                    f"Downloaded {result.get('count', 0)} video(s) to "
+                    f"{result.get('output_dir', output_dir)}"
+                )
+                self._record_profile_history(value, result=result)
+                self.profile_finished.emit(True, message)
+            except Exception as exc:
+                self._record_profile_history(value, error=str(exc))
+                self.profile_finished.emit(False, str(exc))
+
+        threading.Thread(target=worker, daemon=True, name="instagram-profile").start()
+
+    def _on_profile_finished(self, ok: bool, message: str):
+        if self._profile_button is not None:
+            self._profile_button.setEnabled(True)
+            self._profile_button.setText("Instagram profile…")
+        if ok:
+            self._set_status("✓ " + message, T("success"))
+            QMessageBox.information(self, "Instagram profile", message)
+        else:
+            self._set_status("⚠ " + message, T("error"))
+            QMessageBox.warning(self, "Instagram profile", message)
+
     def _batch_add(self):
         text = self.batch_entry.toPlainText()
         urls = [
             line.strip() for line in text.splitlines()
             if line.strip() and not line.strip().startswith("#")
         ]
-        added = sum(1 for u in urls if validate_url(u) and link_queue.add(u))
+        media_urls = [u for u in urls if not is_instagram_profile_url(u)]
+        skipped = len(urls) - len(media_urls)
+        added = sum(1 for u in media_urls if validate_url(u) and link_queue.add(u))
         self.batch_entry.clear()
-        self._set_status(f"✓ Added {added} of {len(urls)} URLs", T("success"))
+        suffix = f"; {skipped} profile URL(s) skipped" if skipped else ""
+        self._set_status(f"✓ Added {added} of {len(urls)} URLs{suffix}", T("success"))
 
     def _import_batch_file(self):
         filepath, _ = QFileDialog.getOpenFileName(

@@ -1,4 +1,4 @@
-"""Command-line interface for YouTube, Facebook and yt-dlp-compatible URLs.
+"""Command-line interface for YouTube, Facebook, Instagram and yt-dlp URLs.
 
 This module deliberately imports Qt only through :mod:`main` when GUI mode is
 requested.  ``python main.py --help`` and ``python -m src.cli --help`` therefore
@@ -17,10 +17,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
+from .instagram import (
+    InstagramCancelled, apply_instagram_network_options,
+    download_instagram_profile, download_instagram_thumbnail,
+)
 from .media_processing import MediaProcessingError, apply_post_processing
 from .utils import (
-    DEFAULT_USER_AGENT, fmt_dur, is_facebook_url, is_pinterest_url,
-    parse_human_bytes, sanitize_filename, validate_url,
+    DEFAULT_USER_AGENT, extract_instagram_id, fmt_dur, instagram_kind,
+    is_facebook_url, is_instagram_profile_url, is_instagram_url, is_pinterest_url,
+    normalize_instagram_url, parse_human_bytes, sanitize_filename, validate_url,
 )
 
 
@@ -94,10 +99,12 @@ def export_history_csv(history_path: Path, destination: Path) -> bool:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="youtube-downloader-pro",
-        description="Download YouTube/Facebook media with yt-dlp and optional FFmpeg processing.",
+        description="Download YouTube/Facebook/Instagram media with yt-dlp and optional FFmpeg processing.",
         epilog=(
             "Examples:\n"
             "  %(prog)s 'https://www.facebook.com/watch/?v=123'\n"
+            "  %(prog)s 'https://www.instagram.com/reel/ABC/' --audio-only\n"
+            "  %(prog)s --instagram-profile @username --instagram-profile-limit 10\n"
             "  %(prog)s URL --audio-only -af mp3 -aq 192\n"
             "  %(prog)s URL --trim-start 00:30 --compress --crf 26\n"
             "  %(prog)s --info URL\n"
@@ -106,8 +113,32 @@ def _parser() -> argparse.ArgumentParser:
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("url", nargs="?", help="Video URL (YouTube or Facebook)")
+    parser.add_argument("url", nargs="?", help="Media URL (YouTube, Facebook or Instagram)")
     parser.add_argument("--gui", action="store_true", help="Launch the PySide6 interface")
+    parser.add_argument(
+        "--instagram-profile", metavar="USERNAME_OR_URL",
+        help="Download public videos from an Instagram profile (requires instaloader)",
+    )
+    parser.add_argument(
+        "--instagram-profile-limit", type=int, default=0, metavar="N",
+        help="Maximum public profile videos to download; 0 means all (default: 0)",
+    )
+    parser.add_argument(
+        "--instagram-metadata", action="store_true",
+        help="Save Instagram JSON metadata and embed metadata with FFmpeg",
+    )
+    parser.add_argument(
+        "--instagram-thumbnail", action="store_true",
+        help="Save a separate Instagram thumbnail",
+    )
+    parser.add_argument(
+        "--thumbnail-only", action="store_true",
+        help="Download only the thumbnail of an Instagram media URL",
+    )
+    parser.add_argument(
+        "--batch-file", metavar="FILE",
+        help="Download media URLs listed one per line in FILE",
+    )
     parser.add_argument("-o", "--output", help="Output directory")
     parser.add_argument("-q", "--quality", help="best, hd, sd, worst, or a height such as 720p")
     parser.add_argument("-r", "--resolution", help="Resolution, for example 720p or 1080p")
@@ -157,9 +188,25 @@ def _yt_dlp():
 def _source_for_url(url: str) -> str:
     if is_facebook_url(url):
         return "facebook"
+    if is_instagram_url(url) or is_instagram_profile_url(url):
+        return "instagram"
     if is_pinterest_url(url):
         return "pinterest"
     return "youtube"
+
+
+def _instagram_config(args) -> dict:
+    return {
+        "user_agent": getattr(args, "user_agent", "") or "",
+        "proxy_url": getattr(args, "proxy", "") or "",
+        "proxy": getattr(args, "proxy", "") or "",
+        "cookies_browser": getattr(args, "cookies", "") or "",
+        "cookie_file": getattr(args, "cookie_file", "") or "",
+        "rate_limit_kbps": getattr(args, "limit_speed", "") or 0,
+        "instagram_profile_limit": getattr(args, "instagram_profile_limit", 0),
+        "instagram_save_metadata": getattr(args, "instagram_metadata", False),
+        "instagram_save_thumbnail": getattr(args, "instagram_thumbnail", False),
+    }
 
 
 def _network_options(args) -> dict:
@@ -199,6 +246,12 @@ def _base_options(args) -> dict:
             "User-Agent": DEFAULT_USER_AGENT,
             "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.7",
         }
+    if is_instagram_url(args.url or ""):
+        instagram_config = _instagram_config(args)
+        if "ratelimit" in options:
+            # _network_options has already converted the CLI value to bytes/s.
+            instagram_config["rate_limit_kbps"] = 0
+        options = apply_instagram_network_options(options, instagram_config)
     return options
 
 
@@ -264,10 +317,61 @@ def _find_file(
     return str(requested[0]) if requested else (str(candidates[0]) if candidates else "")
 
 
+def _download_instagram_thumbnail(args, history_path: Path) -> int:
+    output_dir = Path(args.output or (default_data_dir() / "downloads")).expanduser()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    yt_dlp = _yt_dlp()
+    try:
+        result = download_instagram_thumbnail(
+            args.url, str(output_dir), config=_instagram_config(args),
+            yt_dlp_module=yt_dlp,
+        )
+        info = result.get("info") or {}
+        final_path = result.get("final_path", "")
+        _add_history(history_path, {
+            "title": info.get("title") or args.url,
+            "url": args.url, "type": "thumbnail", "quality": "thumbnail",
+            "format": Path(final_path).suffix.lstrip(".") if final_path else "",
+            "status": "completed", "filesize": result.get("filesize", 0) or 0,
+            "source": "instagram", "media_type": "thumbnail",
+            "instagram_id": info.get("id") or extract_instagram_id(args.url) or "",
+            "instagram_kind": instagram_kind(args.url) or "post",
+            "duration": info.get("duration") or "", "final_path": final_path,
+            "error": "",
+        })
+        print(f"\nThumbnail complete: {final_path}")
+        return 0
+    except InstagramCancelled:
+        print("\nCancelled by user.", file=sys.stderr)
+        return 130
+    except Exception as exc:
+        _add_history(history_path, {
+            "title": args.url, "url": args.url, "type": "thumbnail",
+            "quality": "thumbnail", "format": "", "status": "failed",
+            "filesize": 0, "source": "instagram", "media_type": "thumbnail",
+            "instagram_id": extract_instagram_id(args.url) or "",
+            "instagram_kind": instagram_kind(args.url) or "post",
+            "duration": "", "final_path": "", "error": str(exc),
+        })
+        print(f"Thumbnail download failed: {exc}", file=sys.stderr)
+        return 1
+
+
 def _download(args, history_path: Path) -> int:
+    if is_instagram_profile_url(args.url or ""):
+        print("Instagram profile URLs require --instagram-profile; they are not media downloads.", file=sys.stderr)
+        return 2
+    if getattr(args, "thumbnail_only", False):
+        if not is_instagram_url(args.url or ""):
+            print("--thumbnail-only requires an Instagram media URL.", file=sys.stderr)
+            return 2
+        args.url = normalize_instagram_url(args.url) or args.url
+        return _download_instagram_thumbnail(args, history_path)
     if not validate_url(args.url or ""):
         print("Invalid or unsupported URL.", file=sys.stderr)
         return 2
+    if is_instagram_url(args.url):
+        args.url = normalize_instagram_url(args.url) or args.url
     yt_dlp = _yt_dlp()
     output_dir = Path(args.output or (default_data_dir() / "downloads")).expanduser()
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -278,11 +382,15 @@ def _download(args, history_path: Path) -> int:
         "format": _format_spec(args),
         "outtmpl": outtmpl,
         "merge_output_format": None if args.audio_only else args.video_format.lower(),
-        "writethumbnail": args.embed_thumbnail,
+        "writethumbnail": args.embed_thumbnail or getattr(args, "instagram_thumbnail", False),
         "writesubtitles": args.write_subtitles,
         "writeautomaticsub": args.write_subtitles,
         "subtitleslangs": [lang.strip() for lang in args.sub_langs.split(",") if lang.strip()],
     })
+    if is_instagram_url(args.url):
+        options["noplaylist"] = True
+        if getattr(args, "instagram_metadata", False):
+            options["writeinfojson"] = True
     if args.clip_start or args.clip_end:
         def seconds(value):
             parts = [int(part) for part in (value or "0").split(":")]
@@ -305,6 +413,9 @@ def _download(args, history_path: Path) -> int:
         postprocessors.extend([{"key": "EmbedThumbnail"}, {"key": "FFmpegMetadata"}])
     if args.write_subtitles:
         postprocessors.append({"key": "FFmpegEmbedSubtitle"})
+    if getattr(args, "instagram_metadata", False) and not any(
+            pp.get("key") == "FFmpegMetadata" for pp in postprocessors):
+        postprocessors.append({"key": "FFmpegMetadata", "add_metadata": True})
     if postprocessors:
         options["postprocessors"] = postprocessors
 
@@ -347,6 +458,9 @@ def _download(args, history_path: Path) -> int:
             "format": args.audio_format if args.audio_only else args.video_format,
             "status": "completed", "filesize": size,
             "source": source, "media_type": config["type"],
+            "instagram_id": (info.get("id") or extract_instagram_id(args.url) or "")
+            if source == "instagram" else "",
+            "instagram_kind": (instagram_kind(args.url) or "") if source == "instagram" else "",
             "duration": info.get("duration") or "", "final_path": final_path,
             "error": "",
         })
@@ -361,16 +475,26 @@ def _download(args, history_path: Path) -> int:
             "type": config["type"], "quality": args.quality or "best",
             "format": args.audio_format if args.audio_only else args.video_format,
             "status": "failed", "filesize": 0, "source": _source_for_url(args.url),
-            "media_type": config["type"], "duration": "", "final_path": "", "error": str(exc),
+            "media_type": config["type"],
+            "instagram_id": (extract_instagram_id(args.url) or "")
+            if _source_for_url(args.url) == "instagram" else "",
+            "instagram_kind": (instagram_kind(args.url) or "")
+            if _source_for_url(args.url) == "instagram" else "",
+            "duration": "", "final_path": "", "error": str(exc),
         })
         print(f"Download failed: {exc}", file=sys.stderr)
         return 1
 
 
 def _show_info(args) -> int:
+    if is_instagram_profile_url(args.url or ""):
+        print("Instagram profile URLs require --instagram-profile; they are not media downloads.", file=sys.stderr)
+        return 2
     if not validate_url(args.url or ""):
         print("Invalid or unsupported URL.", file=sys.stderr)
         return 2
+    if is_instagram_url(args.url):
+        args.url = normalize_instagram_url(args.url) or args.url
     yt_dlp = _yt_dlp()
     options = _base_options(args)
     options.update({"skip_download": True, "extract_flat": False, "noplaylist": True})
@@ -388,6 +512,50 @@ def _show_info(args) -> int:
         return 0
     except Exception as exc:
         print(f"Could not fetch information: {exc}", file=sys.stderr)
+        return 1
+
+
+def _download_instagram_profile_cli(args, history_path: Path) -> int:
+    output_dir = Path(args.output or (default_data_dir() / "downloads")).expanduser()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        result = download_instagram_profile(
+            args.instagram_profile, str(output_dir), config=_instagram_config(args),
+        )
+        _add_history(history_path, {
+            "title": f"Instagram profile @{result.get('username', '')}",
+            "url": args.instagram_profile, "type": "video", "quality": "profile",
+            "format": "", "status": "completed", "filesize": 0,
+            "source": "instagram", "media_type": "profile",
+            "instagram_id": "", "instagram_kind": "profile",
+            "instagram_username": result.get("username", ""),
+            "duration": "", "final_path": result.get("output_dir", ""),
+            "error": "",
+        })
+        profile = result.get("profile") or {}
+        print(
+            f"Instagram profile complete: {result.get('count', 0)} video(s) "
+            f"saved to {result.get('output_dir', output_dir)}"
+        )
+        if profile:
+            print(
+                f"Profile: {profile.get('full_name') or result.get('username', '')} | "
+                f"{profile.get('followers', 0)} followers | "
+                f"{profile.get('mediacount', 0)} posts"
+            )
+        return 0
+    except InstagramCancelled:
+        print("Cancelled by user.", file=sys.stderr)
+        return 130
+    except Exception as exc:
+        _add_history(history_path, {
+            "title": f"Instagram profile {args.instagram_profile}",
+            "url": args.instagram_profile, "type": "video", "quality": "profile",
+            "format": "", "status": "failed", "filesize": 0,
+            "source": "instagram", "media_type": "profile", "duration": "",
+            "final_path": "", "error": str(exc),
+        })
+        print(f"Instagram profile download failed: {exc}", file=sys.stderr)
         return 1
 
 
@@ -424,10 +592,38 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.history:
         _show_history(history_path)
         return 0
-    if not args.url:
-        parser.print_help()
-        return 0
     try:
+        if args.instagram_profile:
+            if args.url or args.batch_file:
+                print("Use either --instagram-profile or a media URL/batch file, not both.", file=sys.stderr)
+                return 2
+            return _download_instagram_profile_cli(args, history_path)
+        if args.batch_file:
+            if args.url:
+                print("Use either a positional URL or --batch-file, not both.", file=sys.stderr)
+                return 2
+            try:
+                lines = Path(args.batch_file).expanduser().read_text(encoding="utf-8-sig").splitlines()
+            except OSError as exc:
+                print(f"Could not read batch file: {exc}", file=sys.stderr)
+                return 2
+            urls = [line.strip() for line in lines if line.strip() and not line.strip().startswith("#")]
+            if not urls:
+                print("The batch file contains no URLs.", file=sys.stderr)
+                return 2
+            failed = 0
+            for url in urls:
+                args.url = url
+                if is_instagram_profile_url(url):
+                    print(f"Skipped profile URL (use --instagram-profile): {url}", file=sys.stderr)
+                    failed += 1
+                    continue
+                result = _show_info(args) if args.info else _download(args, history_path)
+                failed += 1 if result else 0
+            return 1 if failed else 0
+        if not args.url:
+            parser.print_help()
+            return 0
         if args.info:
             return _show_info(args)
         return _download(args, history_path)

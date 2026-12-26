@@ -1,6 +1,6 @@
 # YouTube Downloader Pro
 
-**YouTube Downloader Pro** est une application de bureau moderne pour télécharger des vidéos et de l’audio YouTube et Facebook, ainsi que des pins, images et vidéos Pinterest, avec **PySide6**, **yt-dlp** et une interface graphique soignée.
+**YouTube Downloader Pro** est une application de bureau moderne pour télécharger des vidéos et de l’audio YouTube, Facebook et Instagram, ainsi que des pins, images et vidéos Pinterest, avec **PySide6**, **yt-dlp** et une interface graphique soignée.
 
 Le projet combine une fenêtre principale complète, une file de téléchargements persistante, un historique, des réglages avancés et une **fenêtre flottante de téléchargement rapide** inspirée d’une version de référence.
 
@@ -34,7 +34,7 @@ Le projet combine une fenêtre principale complète, une file de téléchargemen
 
 YouTube Downloader Pro est conçu pour ceux qui veulent :
 
-- télécharger une vidéo YouTube/Facebook, une image Pinterest ou uniquement une piste audio ;
+- télécharger une vidéo YouTube/Facebook/Instagram, une image Pinterest, une miniature Instagram ou uniquement une piste audio ;
 - choisir la qualité et le format ;
 - traiter une playlist YouTube ou un board Pinterest sans télécharger nécessairement tous ses éléments ;
 - gérer plusieurs téléchargements en parallèle ;
@@ -43,7 +43,7 @@ YouTube Downloader Pro est conçu pour ceux qui veulent :
 - accéder rapidement à une URL depuis une petite fenêtre toujours au premier plan ;
 - conserver une file de travail entre deux lancements de l’application.
 
-L’interface est entièrement construite avec **PySide6**. YouTube et Facebook utilisent **yt-dlp** ; Pinterest utilise un moteur HTTP dédié dans `src/pinterest.py`, sans dépendance supplémentaire.
+L’interface est entièrement construite avec **PySide6**. YouTube, Facebook et Instagram utilisent **yt-dlp** ; Pinterest utilise un moteur HTTP dédié dans `src/pinterest.py`, sans dépendance supplémentaire. Les téléchargements optionnels d’un profil Instagram public utilisent `instaloader`.
 
 ---
 
@@ -57,6 +57,8 @@ L’interface est entièrement construite avec **PySide6**. YouTube et Facebook 
 - Formats audio : `MP3`, `M4A`, `FLAC`, `WAV`, `AAC`, `OPUS`.
 - Vidéos simples, Shorts, lives et URLs `/embed/`.
 - Vidéos, Reels et liens courts Facebook (`facebook.com`, `fb.watch`, `fb.com`).
+- Publications, Reels, TV, Stories et liens courts Instagram, avec audio, lots et miniature seule.
+- Téléchargement optionnel des vidéos publiques d’un profil Instagram avec `instaloader`.
 - Pins Pinterest, images, vidéos et extraction audio avec FFmpeg.
 - Boards Pinterest avec sélection des pins à télécharger.
 - Playlists avec sélection des éléments à télécharger.
@@ -87,6 +89,7 @@ L’interface est entièrement construite avec **PySide6**. YouTube et Facebook 
 - Options rapides vidéo/audio et options personnalisées.
 - Sélection des vidéos d’une playlist ou des pins d’un board Pinterest.
 - Options Pinterest pour les images, les vidéos, l’audio et les formats.
+- Options Instagram vidéo/audio et action **Thumbnail only** pour une publication.
 - Application des mêmes réglages à plusieurs médias compatibles disponibles.
 - Panneau des téléchargements actifs.
 - Notifications visuelles temporaires après l’ajout à la file.
@@ -136,6 +139,12 @@ Les dépendances sont déclarées dans [`requirements.txt`](requirements.txt) :
 
 - `PySide6`
 - `yt_dlp`
+
+`instaloader` est facultatif et uniquement nécessaire pour le bouton **Instagram profile…** ou l’option CLI `--instagram-profile` :
+
+```bash
+python -m pip install instaloader
+```
 
 FFmpeg, ffprobe et Deno sont des outils système distincts : ils ne sont pas installés par `requirements.txt`.
 
@@ -282,6 +291,12 @@ python main.py "https://fb.watch/CODE" -o downloads
 python main.py "https://fb.watch/CODE" --audio-only -af mp3 -aq 192
 python main.py "https://fb.watch/CODE" --trim-start 00:30 --compress --crf 26
 
+# Instagram : publication, audio, miniature seule ou profil public
+python main.py "https://www.instagram.com/reel/CODE/" --audio-only -af mp3
+python main.py "https://www.instagram.com/p/CODE/" --thumbnail-only
+python main.py --instagram-profile @username --instagram-profile-limit 10
+python main.py --batch-file instagram_urls.txt
+
 # Historique et export CSV
 python main.py --history
 python main.py --export-csv download_history.csv
@@ -293,7 +308,7 @@ Utilisez `python main.py --help` pour la liste complète des options réseau, de
 
 ## Premier téléchargement
 
-1. Copiez l’URL d’une vidéo YouTube/Facebook, d’un pin Pinterest ou d’un board Pinterest.
+1. Copiez l’URL d’une vidéo YouTube/Facebook/Instagram, d’un pin Pinterest ou d’un board Pinterest.
 2. Ouvrez l’application avec `python main.py`.
 3. Ajoutez l’URL avec l’une de ces deux méthodes :
    - dans **Start Download**, collez-la dans le champ prévu, puis appuyez sur **Entrée** ou cliquez sur **Add** ;
@@ -310,7 +325,7 @@ Dans **Start Download → Batch Import**, collez plusieurs URLs, une par ligne, 
 
 ### URLs acceptées
 
-La validation accepte les adresses YouTube, Facebook et Pinterest reconnues par l’application :
+La validation accepte les adresses YouTube, Facebook, Instagram et Pinterest reconnues par l’application :
 
 | Type de contenu | Exemple d’URL acceptée |
 |---|---|
@@ -324,11 +339,15 @@ La validation accepte les adresses YouTube, Facebook et Pinterest reconnues par 
 | Vidéo Facebook | `https://www.facebook.com/watch/?v=VIDEO_ID` |
 | Reel Facebook | `https://www.facebook.com/reel/VIDEO_ID/` |
 | Lien court Facebook | `https://fb.watch/CODE` |
+| Publication Instagram | `https://www.instagram.com/p/CODE/` |
+| Reel / TV Instagram | `https://www.instagram.com/reel/CODE/` ou `/tv/CODE/` |
+| Story Instagram | `https://www.instagram.com/stories/USER/ID/` |
+| Lien court Instagram | `https://instagr.am/CODE` |
 | Pin Pinterest | `https://www.pinterest.com/pin/PIN_ID/` |
 | Lien court Pinterest | `https://pin.it/CODE` |
 | Board Pinterest | `https://www.pinterest.com/USER/board/BOARD/` |
 
-`VIDEO_ID` correspond à l’identifiant YouTube de 11 caractères ; Facebook utilise son identifiant numérique ou le code du lien court. Le préfixe `https://` et le sous-domaine `www.` sont optionnels selon les motifs acceptés. Une URL de chaîne peut ouvrir une liste de vidéos ; les onglets imbriqués sont aplatis par le gestionnaire de liens. Les liens Facebook sont toujours traités comme des vidéos uniques. Pour un board, choisissez les pins dans le dialogue ; chaque pin est ensuite ajouté séparément à la file.
+`VIDEO_ID` correspond à l’identifiant YouTube de 11 caractères ; Facebook utilise son identifiant numérique ou le code du lien court. Instagram utilise le code de publication/Reel/TV, l’ID numérique d’une Story ou le code d’un lien court ; les paramètres de suivi sont retirés avant la mise en file. Le préfixe `https://` et le sous-domaine `www.` sont optionnels selon les motifs acceptés. Une URL de chaîne peut ouvrir une liste de vidéos ; les onglets imbriqués sont aplatis par le gestionnaire de liens. Les liens Facebook sont toujours traités comme des vidéos uniques. **Une URL de profil Instagram n’est jamais ajoutée comme média unique** : utilisez **Instagram profile…** pour lancer séparément le téléchargement optionnel avec `instaloader`. Pour un board Pinterest, choisissez les pins dans le dialogue ; chaque pin est ensuite ajouté séparément à la file.
 
 ---
 
@@ -434,7 +453,7 @@ La page de réglages est organisée en sections :
 | Video quality / format | Valeurs par défaut pour les nouvelles vidéos |
 | Audio quality / format | Valeurs par défaut pour les nouvelles pistes audio |
 | Concurrent downloads | Nombre maximal de workers, de 1 à 6 |
-| Auto-detect clipboard URLs | Ajoute automatiquement les URLs YouTube, Facebook ou Pinterest copiées |
+| Auto-detect clipboard URLs | Ajoute automatiquement les URLs YouTube, Facebook, Instagram ou Pinterest copiées |
 | Theme | Choix de la palette graphique |
 | Download Subtitles | Active la récupération des sous-titres |
 | Subtitle languages | Langues à demander à yt-dlp |
@@ -462,6 +481,9 @@ La page de réglages est organisée en sections :
 | Pinterest metadata / thumbnail | Écrit les métadonnées JSON et/ou une miniature séparée |
 | Pinterest board limit | Nombre maximal de pins extraits d’un board (1 à 500) |
 | Pinterest max file size / timeout | Taille maximale en Mo (`0` = illimité) et délai réseau en secondes |
+| Instagram profile limit / retries | Nombre maximal de vidéos d’un profil (`0` = toutes) et tentatives réseau |
+| Instagram max file size | Taille maximale d’un média Instagram en Mo (`0` = illimité) |
+| Instagram metadata / thumbnail | Sauvegarde JSON, métadonnées FFmpeg et/ou miniature séparée pour Instagram |
 | Start automatically with Windows | Démarrage automatique sous Windows, minimisé dans la zone de notification |
 
 **Pensez à cliquer sur « Save Settings » pour enregistrer les modifications.** Les valeurs sont ensuite enregistrées dans `settings.json` dans le répertoire de données de l’application. Les téléchargements déjà ajoutés à la file conservent la configuration qui leur a été associée.
@@ -586,7 +608,8 @@ Installez Deno depuis [deno.land](https://deno.land/) si vous rencontrez des éc
 
 ### URL refusée
 
-- Vérifiez qu’il s’agit d’une URL YouTube, Facebook ou Pinterest valide.
+- Vérifiez qu’il s’agit d’une URL YouTube, Facebook, Instagram ou Pinterest valide.
+- Pour un profil Instagram, utilisez **Instagram profile…** plutôt que la file de média.
 - Copiez de préférence l’URL canonique de la vidéo, du Reel ou de la playlist.
 - Pour une playlist, utilisez une URL contenant son identifiant `list=...`.
 - Vérifiez qu’il n’y a pas de texte supplémentaire autour de l’URL.
@@ -627,7 +650,8 @@ Youtube_downloader_pro/
 │   ├── float_window.py         # Fenêtre principale et fenêtre flottante
 │   ├── quick_window_pages.py   # Vues de la fenêtre rapide
 │   ├── startup_check.py        # Dialogue de contrôle de santé
-│   ├── download_manager.py     # Workers YouTube/Facebook/Pinterest, file et persistance
+│   ├── download_manager.py     # Workers YouTube/Facebook/Instagram/Pinterest, file et persistance
+│   ├── instagram.py            # Options Instagram, miniature et profil instaloader optionnel
 │   ├── link_queue.py           # Récupération des informations et file des liens
 │   ├── media_processing.py     # Coupe, compression, filigrane et conversion FFmpeg
 │   ├── cli.py                  # CLI infos, téléchargements, historique et CSV

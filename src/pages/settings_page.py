@@ -358,6 +358,43 @@ class SettingsPage(QWidget):
         pin_row("Network timeout (s):", self.pinterest_timeout_edit)
         layout.addWidget(pin_card)
 
+        # Instagram media uses yt-dlp; profile downloads are a separate,
+        # optional instaloader action exposed on the start page.
+        layout.addWidget(make_label("INSTAGRAM", "section_label"))
+        insta_card = QFrame(); insta_card.setObjectName("card")
+        insta_layout = QVBoxLayout(insta_card)
+        insta_layout.setContentsMargins(16, 12, 16, 12); insta_layout.setSpacing(10)
+
+        def insta_row(label, widget):
+            row = QHBoxLayout()
+            row.addWidget(make_label(label))
+            row.addWidget(widget, 1)
+            insta_layout.addLayout(row)
+
+        self.instagram_profile_limit_edit = QLineEdit(str(settings.get("instagram_profile_limit", 0)))
+        self.instagram_profile_limit_edit.setPlaceholderText("0 = all public videos")
+        insta_row("Profile video limit:", self.instagram_profile_limit_edit)
+        self.instagram_retries_edit = QLineEdit(str(settings.get("instagram_retries", 3)))
+        self.instagram_retries_edit.setPlaceholderText("3 attempts")
+        insta_row("Network retries:", self.instagram_retries_edit)
+        self.instagram_max_size_edit = QLineEdit(str(settings.get("instagram_max_filesize_mb", 0)))
+        self.instagram_max_size_edit.setPlaceholderText("0 = unlimited (MB)")
+        insta_row("Max file size (MB):", self.instagram_max_size_edit)
+        self.instagram_metadata_cb = QCheckBox("Save Instagram metadata (.json)")
+        self.instagram_metadata_cb.setChecked(settings.get("instagram_save_metadata", False))
+        self.instagram_thumbnail_cb = QCheckBox("Save a separate Instagram thumbnail")
+        self.instagram_thumbnail_cb.setChecked(settings.get("instagram_save_thumbnail", False))
+        insta_layout.addWidget(self.instagram_metadata_cb)
+        insta_layout.addWidget(self.instagram_thumbnail_cb)
+        insta_hint = make_label(
+            "Posts, Reels, TV and Stories use yt-dlp. Profile URLs are not queued as media; "
+            "use the profile action on the Start page (instaloader required).",
+            color=T("text3"),
+        )
+        insta_hint.setWordWrap(True)
+        insta_layout.addWidget(insta_hint)
+        layout.addWidget(insta_card)
+
         save_btn = make_btn("Save Settings", "btn_primary", callback=self._save)
         save_btn.setFixedHeight(44); save_btn.setFixedWidth(160)
         layout.addWidget(save_btn); layout.addStretch()
@@ -479,6 +516,11 @@ class SettingsPage(QWidget):
         settings.set("pinterest_board_limit", min(500, _int_field(self.pinterest_board_limit_edit, 100, 1)))
         settings.set("pinterest_max_filesize", _int_field(self.pinterest_max_size_edit, 0, 0))
         settings.set("pinterest_timeout", min(300, _int_field(self.pinterest_timeout_edit, 30, 1)))
+        settings.set("instagram_profile_limit", _int_field(self.instagram_profile_limit_edit, 0, 0))
+        settings.set("instagram_retries", min(20, _int_field(self.instagram_retries_edit, 3, 0)))
+        settings.set("instagram_max_filesize_mb", _int_field(self.instagram_max_size_edit, 0, 0))
+        settings.set("instagram_save_metadata", self.instagram_metadata_cb.isChecked())
+        settings.set("instagram_save_thumbnail", self.instagram_thumbnail_cb.isChecked())
 
         new_theme = self.theme_combo.currentData()
         if new_theme != settings.get("theme"):

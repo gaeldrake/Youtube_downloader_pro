@@ -31,7 +31,8 @@ from .ui_helpers import make_btn, make_label, sep
 from .utils import (
     AUDIO_FORMATS, AUDIO_QUALITIES, fmt_dur, fmt_views,
     get_available_audio_languages, get_available_video_qualities,
-    is_pinterest_url, validate_url, VIDEO_FORMATS, VIDEO_QUALITIES,
+    is_instagram_profile_url, is_instagram_url, is_pinterest_url, validate_url,
+    VIDEO_FORMATS, VIDEO_QUALITIES,
 )
 
 
@@ -58,7 +59,7 @@ class _MiniContent(_FloatContent):
 
         self._url_edit = QLineEdit()
         self._url_edit.setObjectName("url_bar")
-        self._url_edit.setPlaceholderText("Paste a YouTube, Pinterest or Facebook URL and press Enter…")
+        self._url_edit.setPlaceholderText("Paste a supported media URL and press Enter…")
         self._url_edit.setFixedHeight(40)
         self._url_edit.returnPressed.connect(self._submit)
         layout.addWidget(self._url_edit)
@@ -71,12 +72,14 @@ class _MiniContent(_FloatContent):
         url = self._url_edit.text().strip()
         if not url:
             return
-        if validate_url(url):
+        if is_instagram_profile_url(url):
+            self._set_status("ℹ Use the Instagram profile action instead", T("info"))
+        elif validate_url(url):
             self._url_edit.clear()
             self._set_status("✓ Added", T("success"))
             self.url_submitted.emit(url)
         else:
-            self._set_status("⚠ Not a valid YouTube, Pinterest or Facebook URL", T("warning"))
+            self._set_status("⚠ Not a valid supported media URL", T("warning"))
 
     def _set_status(self, msg: str, color: str):
         self._status.setText(msg); self._status.setStyleSheet(f"color: {color};")
@@ -585,6 +588,9 @@ class FloatWindow(QWidget):
 
     def _enqueue_link(self, item: LinkItem, config: dict, notify: bool = True,
                       remove_from_queue: bool = True):
+        if is_instagram_profile_url(item.url):
+            self._toast("Instagram profiles use the separate profile action", T("warning"))
+            return None
         title = item.title or item.video_id or item.url
         frozen_config = config_for_link(item, self._freeze_config(config))
         dl = DLItem(
@@ -624,9 +630,10 @@ class FloatWindow(QWidget):
         elif requested_type in ("video", "audio"):
             others = [
                 link for link in others
-                if not (is_pinterest_url(link.url)
-                        and (getattr(link, "is_playlist", False)
-                             or ((getattr(link, "video_info", {}) or {}).get("media_type") == "image")))
+                if not (is_instagram_url(link.url) and getattr(link, "is_playlist", False))
+                and not (is_pinterest_url(link.url)
+                         and (getattr(link, "is_playlist", False)
+                              or ((getattr(link, "video_info", {}) or {}).get("media_type") == "image")))
             ]
         if not others:
             self._on_download_requested(config)
@@ -761,7 +768,7 @@ class FloatWindow(QWidget):
             self._toast(f"↓  {count} Pinterest pin(s) added")
             self._switch_to_mini()
             return
-        if len(selected) == len(entries):
+        if len(selected) == len(entries) and not is_instagram_url(item.url):
             self._enqueue_link(item, config, notify=False)
             count = 1
         else:
@@ -781,6 +788,7 @@ class FloatWindow(QWidget):
                 sub_item = LinkItem(
                     url=url, video_id=entry_id or str(uuid.uuid4()),
                     title=entry.get("title") or "Unknown",
+                    video_info=entry if is_instagram_url(url) else {},
                 )
                 self._enqueue_link(
                     sub_item, config, notify=False, remove_from_queue=False,

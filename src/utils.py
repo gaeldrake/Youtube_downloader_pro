@@ -159,17 +159,140 @@ def extract_facebook_id(url: str) -> Optional[str]:
     return match.group(1) if match else None
 
 
+_INSTAGRAM_HOSTS = {'instagram.com', 'www.instagram.com', 'm.instagram.com'}
+_INSTAGRAM_SHORT_HOSTS = {'instagr.am', 'www.instagr.am'}
+_INSTAGRAM_MEDIA_PATH = re.compile(
+    r'^/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)(?:/|$)', re.I,
+)
+_INSTAGRAM_STORY_PATH = re.compile(
+    r'^/stories/([A-Za-z0-9._]+)/(\d+)(?:/|$)', re.I,
+)
+
+
+def _instagram_parts(url: str):
+    """Return ``(parsed_url, kind)`` for an Instagram media URL."""
+    if not url or not isinstance(url, str):
+        return None
+    candidate = url.strip()
+    if not candidate:
+        return None
+    if not re.match(r'^https?://', candidate, re.I):
+        candidate = 'https://' + candidate
+    try:
+        parsed = urlparse(candidate)
+        if parsed.scheme.lower() not in ('http', 'https') or not parsed.hostname:
+            return None
+        host = parsed.hostname.lower().rstrip('.')
+        path = parsed.path or '/'
+        if host in _INSTAGRAM_SHORT_HOSTS:
+            if re.fullmatch(r'/[^/]+/?', path):
+                return parsed, 'short'
+            return None
+        if host not in _INSTAGRAM_HOSTS:
+            return None
+        media_match = _INSTAGRAM_MEDIA_PATH.match(path)
+        if media_match:
+            path_kind = path.lstrip('/').split('/', 1)[0].lower()
+            kind = {
+                'p': 'post', 'reel': 'reel', 'reels': 'reel', 'tv': 'tv',
+            }.get(path_kind, 'post')
+            return parsed, kind
+        if _INSTAGRAM_STORY_PATH.match(path):
+            return parsed, 'story'
+    except (TypeError, ValueError):
+        return None
+    return None
+
+
+def instagram_kind(url: str) -> Optional[str]:
+    parts = _instagram_parts(url)
+    return parts[1] if parts else None
+
+
+def is_instagram_url(url: str) -> bool:
+    return _instagram_parts(url) is not None
+
+
+def validate_instagram_url(url: str) -> bool:
+    """Reference-compatible name for Instagram media URL validation."""
+    return is_instagram_url(url)
+
+
+def normalize_instagram_url(url: str) -> Optional[str]:
+    """Return a canonical HTTPS media URL without tracking parameters."""
+    parts = _instagram_parts(url)
+    if not parts:
+        return None
+    parsed, _kind = parts
+    host = (parsed.hostname or '').lower().rstrip('.')
+    if host in _INSTAGRAM_HOSTS:
+        parsed = parsed._replace(scheme='https', netloc='www.instagram.com')
+    elif host in _INSTAGRAM_SHORT_HOSTS:
+        parsed = parsed._replace(scheme='https', netloc='instagr.am')
+    normalized = parsed._replace(query='', fragment='').geturl()
+    return normalized.rstrip('/')
+
+
+def extract_instagram_id(url: str) -> Optional[str]:
+    """Extract the public code or numeric story ID from an Instagram URL."""
+    parts = _instagram_parts(url)
+    if not parts:
+        return None
+    parsed, kind = parts
+    path = parsed.path or ''
+    if kind == 'short':
+        return path.strip('/').split('/')[0] or None
+    match = _INSTAGRAM_MEDIA_PATH.match(path)
+    if match:
+        return match.group(1)
+    match = _INSTAGRAM_STORY_PATH.match(path)
+    return match.group(2) if match else None
+
+
+def instagram_profile_username(url: str) -> Optional[str]:
+    """Return a username for an explicit Instagram profile URL, if present."""
+    if not url or not isinstance(url, str):
+        return None
+    candidate = url.strip()
+    if not candidate:
+        return None
+    if not re.match(r'^https?://', candidate, re.I):
+        candidate = 'https://' + candidate
+    try:
+        parsed = urlparse(candidate)
+        host = (parsed.hostname or '').lower().rstrip('.')
+        if parsed.scheme.lower() not in ('http', 'https') or host not in _INSTAGRAM_HOSTS:
+            return None
+        path = (parsed.path or '').strip('/')
+        if not path or '/' in path or path.lower() in {
+            'p', 'reel', 'reels', 'tv', 'stories', 'explore', 'accounts',
+            'admin', 'api', 'share', 'direct',
+        }:
+            return None
+        if re.fullmatch(r'@?[A-Za-z0-9._]+', path):
+            return path.lstrip('@')
+    except (TypeError, ValueError):
+        return None
+    return None
+
+
+def is_instagram_profile_url(url: str) -> bool:
+    """Whether *url* explicitly identifies an Instagram profile."""
+    return instagram_profile_username(url) is not None
+
+
 def validate_url(url: str) -> bool:
     if not url or not isinstance(url, str):
         return False
     url = url.strip()
     return (any(re.match(p, url) for p in _YT_PATTERNS)
-            or is_pinterest_url(url) or is_facebook_url(url))
+            or is_pinterest_url(url) or is_facebook_url(url)
+            or is_instagram_url(url))
 
 def is_playlist_url(url: str) -> bool:
     if is_pinterest_url(url):
         return is_pinterest_board_url(url)
-    if is_facebook_url(url):
+    if is_facebook_url(url) or is_instagram_url(url):
         return False
     return bool(re.search(r'[?&]list=', url) or
                 re.search(r'youtube\.com/(playlist|channel|c/|user/|@)', url))
