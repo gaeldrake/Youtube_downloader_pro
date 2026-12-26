@@ -16,12 +16,12 @@ def get_download_dir() -> str:
     return str(d)
 
 _YT_PATTERNS = [
-    r'^(https?://)?(www\.)?youtube\.com/watch\?.*v=[\w-]{11}',
-    r'^(https?://)?(www\.)?youtube\.com/shorts/[\w-]{11}',
-    r'^(https?://)?(www\.)?youtu\.be/[\w-]{11}',
-    r'^(https?://)?(m\.)?youtube\.com/watch\?.*v=[\w-]{11}',
-    r'^(https?://)?(www\.)?youtube\.com/live/[\w-]{11}',
-    r'^(https?://)?(www\.)?youtube\.com/playlist\?list=[\w-]+',
+    r'^(https?://)?(www\.)?youtube\.com/watch\?.*v=[\w-]{11}(?=[&#/?]|$)',
+    r'^(https?://)?(www\.)?youtube\.com/shorts/[\w-]{11}(?=[&#/?]|$)',
+    r'^(https?://)?(www\.)?youtu\.be/[\w-]{11}(?=[&#/?]|$)',
+    r'^(https?://)?(m\.)?youtube\.com/watch\?.*v=[\w-]{11}(?=[&#/?]|$)',
+    r'^(https?://)?(www\.)?youtube\.com/live/[\w-]{11}(?=[&#/?]|$)',
+    r'^(https?://)?(www\.)?youtube\.com/playlist\?list=[\w-]+(?=[&#]|$)',
     r'^(https?://)?(www\.)?youtube\.com/@[\w.-]+(/.*)?$',
     r'^(https?://)?(www\.)?youtube\.com/channel/[\w-]+',
     r'^(https?://)?(www\.)?youtube\.com/c/[\w-]+',
@@ -39,9 +39,9 @@ def is_playlist_url(url: str) -> bool:
                 re.search(r'youtube\.com/(playlist|channel|c/|user/|@)', url))
 
 def extract_video_id(url: str) -> Optional[str]:
-    for p in [r'(?:v=|/)([a-zA-Z0-9_-]{11})(?:[&?/]|$)',
-               r'(?:youtu\.be/)([a-zA-Z0-9_-]{11})',
-               r'(?:shorts/)([a-zA-Z0-9_-]{11})']:
+    for p in [r'(?:v=|/)([a-zA-Z0-9_-]{11})(?=[&#/?]|$)',
+               r'(?:youtu\.be/)([a-zA-Z0-9_-]{11})(?=[&#/?]|$)',
+               r'(?:shorts/)([a-zA-Z0-9_-]{11})(?=[&#/?]|$)']:
         m = re.search(p, url)
         if m:
             return m.group(1)

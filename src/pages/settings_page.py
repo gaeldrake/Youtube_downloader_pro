@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Callable
 
 import yt_dlp
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout,
     QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QScrollArea,
@@ -24,9 +24,16 @@ from ..utils import (
 
 
 class SettingsPage(QWidget):
+    update_finished = Signal(bool, str)
+
     def __init__(self, on_theme_change: Callable = None, parent=None):
         super().__init__(parent)
         self._on_theme_change = on_theme_change
+        # The pip worker runs in a Python thread without a Qt event loop.
+        # A queued signal delivers the result back to the UI thread.
+        self.update_finished.connect(
+            self._on_update_done, Qt.ConnectionType.QueuedConnection
+        )
         self._build()
 
     def _build(self):
@@ -271,7 +278,7 @@ class SettingsPage(QWidget):
                 ok, msg = True, "yt-dlp updated successfully. Please restart the app."
             except Exception as e:
                 ok, msg = False, str(e)
-            QTimer.singleShot(0, lambda: self._on_update_done(ok, msg))
+            self.update_finished.emit(ok, msg)
 
         threading.Thread(target=worker, daemon=True).start()
 

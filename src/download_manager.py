@@ -31,13 +31,16 @@ def _dlitem_to_dict(item: "DLItem") -> dict:
     }
 
 def _dict_to_dlitem(d: dict) -> "DLItem":
+    config = d.get("config") or {}
+    if not isinstance(config, dict):
+        config = {}
     return DLItem(
         id=d.get("id") or str(uuid.uuid4()),
-        url=d["url"], title=d.get("title", ""),
-        config=d.get("config", {}), save_path=d.get("save_path", get_download_dir()),
+        url=d["url"], title=d.get("title", "") or "",
+        config=config, save_path=d.get("save_path") or get_download_dir(),
         is_playlist=d.get("is_playlist", False),
-        playlist_index=d.get("playlist_index", 0),
-        playlist_total=d.get("playlist_total", 0),
+        playlist_index=d.get("playlist_index", 0) or 0,
+        playlist_total=d.get("playlist_total", 0) or 0,
         status="pending",
     )
 
@@ -91,9 +94,20 @@ class DownloadWorker:
         except Exception as e:
             err_msg = _friendly_error(str(e))
         finally:
-            if (not ok and err_msg == "Cancelled by user"
-                    and self.item.status != "paused"):
-                _cleanup_partials(self.item.save_path)
+            cancel_requested = (
+                self._cancelled or self.item.status == "cancelled"
+                or "cancelled" in (err_msg or "").lower()
+            )
+            if cancel_requested:
+                # Pausing keeps partial files so Resume can continue them.
+                # A resumed item is also kept: its old worker is finishing,
+                # not being cancelled permanently. A late success is allowed
+                # to complete a paused/resumed item, but not a cancelled one.
+                if self.item.status not in ("paused", "pending"):
+                    ok = False
+                    _cleanup_partials(self.item.save_path)
+                if not ok:
+                    err_msg = "Cancelled by user"
             self._push_done(ok, err_msg, filesize, final_path)
 
     def _do_download(self):
@@ -262,11 +276,12 @@ class DownloadWorker:
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(item.url, download=True)
-                if info:
-                    filesize = info.get("filesize") or info.get("filesize_approx") or 0
-                    rd = info.get("requested_downloads") or []
-                    if rd and rd[0].get("filepath"):
-                        final_path = rd[0]["filepath"]
+                if not info:
+                    return False, "No video information returned", 0, ""
+                filesize = info.get("filesize") or info.get("filesize_approx") or 0
+                rd = info.get("requested_downloads") or []
+                if rd and rd[0].get("filepath"):
+                    final_path = rd[0]["filepath"]
             return True, "", filesize, final_path
         except yt_dlp.utils.DownloadError as e:
             msg = str(e)
@@ -278,11 +293,12 @@ class DownloadWorker:
                     opts.pop("format_sort", None)
                     with yt_dlp.YoutubeDL(opts) as ydl2:
                         info = ydl2.extract_info(item.url, download=True)
-                        if info:
-                            filesize = info.get("filesize") or info.get("filesize_approx") or 0
-                            rd = info.get("requested_downloads") or []
-                            if rd and rd[0].get("filepath"):
-                                final_path = rd[0]["filepath"]
+                        if not info:
+                            return False, "No video information returned", 0, ""
+                        filesize = info.get("filesize") or info.get("filesize_approx") or 0
+                        rd = info.get("requested_downloads") or []
+                        if rd and rd[0].get("filepath"):
+                            final_path = rd[0]["filepath"]
                     return True, "", filesize, final_path
                 except Exception as e2:
                     return False, _friendly_error(str(e2)), 0, ""
@@ -315,8 +331,12 @@ class DownloadManager(QObject):
         self._poll_timer:     Optional[QTimer] = None
         self._watchdog_timer: Optional[QTimer] = None
         self._queue_file = get_app_data_dir() / "queue.json"
+        self._resume_requested = set()
+        self._queue_loaded = False
 
     def start_watchdog(self):
+        if self._poll_timer is not None:
+            return
         self._poll_timer = QTimer(self)
         self._poll_timer.timeout.connect(self._drain_events)
         self._poll_timer.start(250)
@@ -328,23 +348,52 @@ class DownloadManager(QObject):
     def _persist_queue(self):
         try:
             with self._lock:
-                items = list(self._pending) + list(self._paused)
+                # Active items are included as well: if the application crashes,
+                # they must be queued again on the next start. Cancelled items
+                # are deliberately excluded.
+                candidates = [entry[0] for entry in self._active.values()]
+                candidates.extend(self._pending)
+                candidates.extend(self._paused)
+                items = []
+                seen = set()
+                for item in candidates:
+                    if item.id in seen or item.status == "cancelled":
+                        continue
+                    seen.add(item.id)
+                    items.append(item)
                 data = [_dlitem_to_dict(i) for i in items]
             atomic_write_json(self._queue_file, data)
         except Exception as e:
             logging.error(f"persist queue failed: {e}")
 
     def load_persisted_queue(self):
+        if self._queue_loaded:
+            return
         if not self._queue_file.exists():
+            self._queue_loaded = True
             return
         try:
-            with open(self._queue_file) as f:
+            with open(self._queue_file, encoding="utf-8") as f:
                 data = json.load(f)
-            if not data:
-                return
+            if not isinstance(data, list):
+                raise ValueError("Invalid queue data")
             with self._lock:
-                for d in data:
-                    self._pending.append(_dict_to_dlitem(d))
+                existing = {item.id for item in self._pending}
+                existing.update(entry[0].id for entry in self._active.values())
+                existing.update(item.id for item in self._paused)
+                for entry in data:
+                    if not isinstance(entry, dict):
+                        logging.error("Skipping invalid queued item: expected an object")
+                        continue
+                    try:
+                        item = _dict_to_dlitem(entry)
+                    except (KeyError, TypeError, ValueError, AttributeError) as e:
+                        logging.error(f"Skipping invalid queued item: {e}")
+                        continue
+                    if item.id not in existing:
+                        self._pending.append(item)
+                        existing.add(item.id)
+            self._queue_loaded = True
             self._dispatch()
             self.updated.emit()
         except Exception as e:
@@ -373,9 +422,12 @@ class DownloadManager(QObject):
                 with self._lock:
                     if id_ in self._active:
                         item = self._active[id_][0]
-                        item.status = status
-                        if status == "processing" and item.processing_started_at is None:
-                            item.processing_started_at = datetime.now()
+                        # Events already queued by a worker can arrive after
+                        # pause()/cancel(). They must not resurrect the item.
+                        if item.status not in ("paused", "cancelled"):
+                            item.status = status
+                            if status == "processing" and item.processing_started_at is None:
+                                item.processing_started_at = datetime.now()
                 changed = True
             elif kind == "done":
                 _, id_, ok, error, filesize, final_path = event
@@ -386,45 +438,73 @@ class DownloadManager(QObject):
         self._dispatch()
 
     def _handle_done(self, id_: str, ok: bool, error: str, filesize: int, final_path: str):
+        error = error or ""
         retry_scheduled = False
-        item = None
+        defer = False
         with self._lock:
             entry = self._active.pop(id_, None)
             if not entry:
                 return
             item = entry[0]
-            if item.status == "paused":
-                return  # déjà géré par pause(), rien à faire de plus
-            if ok:
-                item.status     = "completed"
-                item.progress   = 100
-                item.filesize   = filesize
-                item.final_path = final_path
-                self._completed.append(item)
-                if len(self._completed) > 100:
-                    self._completed.pop(0)
-            else:
-                is_cancelled = "Cancelled" in error
-                if (not is_cancelled and _is_retryable(error)
-                        and item.retry_count < len(self._RETRY_DELAYS)):
-                    delay = self._RETRY_DELAYS[item.retry_count]
-                    item.retry_count  += 1
-                    item.status        = "retry_wait"
-                    item.next_retry_at = datetime.now() + timedelta(seconds=delay)
-                    item.error         = f"{error} — retrying in {delay}s"
-                    self._pending.append(item)
-                    retry_scheduled = True
-                else:
-                    item.status = "cancelled" if is_cancelled else "failed"
-                    item.error  = error
-                    self._failed.append(item)
-                    if len(self._failed) > 50:
-                        self._failed.pop(0)
 
-        if retry_scheduled:
-            self._dispatch()
+            if id_ in self._resume_requested and not ok:
+                # The old worker has stopped. Requeue only now, so resume
+                # cannot start a second worker alongside the old one.
+                self._resume_requested.discard(id_)
+                self._paused[:] = [i for i in self._paused if i.id != id_]
+                item.status = "pending"
+                item.error = ""
+                item.processing_started_at = None
+                item.next_retry_at = None
+                self._pending.append(item)
+                defer = True
+            elif item.status == "paused" and not ok:
+                # Keep the paused item visible until the user resumes or
+                # cancels it, but do not write a failed history entry.
+                if all(i.id != id_ for i in self._paused):
+                    self._paused.append(item)
+                defer = True
+            else:
+                if ok:
+                    # A late successful result wins over a pending resume.
+                    self._resume_requested.discard(id_)
+                    self._paused[:] = [i for i in self._paused if i.id != id_]
+                if item.status == "cancelled":
+                    ok = False
+                    error = error or "Cancelled by user"
+                if ok:
+                    item.status = "completed"
+                    item.progress = 100
+                    item.filesize = filesize
+                    item.final_path = final_path
+                    item.error = ""
+                    item.next_retry_at = None
+                    self._completed.append(item)
+                    if len(self._completed) > 100:
+                        self._completed.pop(0)
+                else:
+                    is_cancelled = item.status == "cancelled" or "cancelled" in error.lower()
+                    if (not is_cancelled and _is_retryable(error)
+                            and item.retry_count < len(self._RETRY_DELAYS)):
+                        delay = self._RETRY_DELAYS[item.retry_count]
+                        item.retry_count += 1
+                        item.status = "retry_wait"
+                        item.next_retry_at = datetime.now() + timedelta(seconds=delay)
+                        item.error = f"{error} — retrying in {delay}s"
+                        self._pending.append(item)
+                        retry_scheduled = True
+                    else:
+                        item.status = "cancelled" if is_cancelled else "failed"
+                        item.error = error
+                        item.next_retry_at = None
+                        self._failed.append(item)
+                        if len(self._failed) > 50:
+                            self._failed.pop(0)
+
+        if defer or retry_scheduled:
             self._persist_queue()
             self.updated.emit()
+            self._dispatch()
             return
 
         cfg = item.config
@@ -445,6 +525,7 @@ class DownloadManager(QObject):
             self.download_completed.emit(item.title, notify_path)
 
         self._persist_queue()
+        self.updated.emit()
         self._dispatch()
 
     def _check_stalled(self):
@@ -476,9 +557,9 @@ class DownloadManager(QObject):
                 pass
 
         with self._lock:
-            self._active = {
-                k: v for k, v in self._active.items() if v[1].is_alive()
-            }
+            # Do not remove entries just because their thread has ended. The
+            # done event may still be waiting in _event_queue; removing the
+            # entry here would lose the result and its history entry.
             slots    = self.max_workers - len(self._active)
             to_start = []
             skipped  = deque()
@@ -489,6 +570,8 @@ class DownloadManager(QObject):
                     skipped.append(item)
                     continue
                 item.status = "downloading"
+                item.next_retry_at = None
+                item.processing_started_at = None
                 to_start.append(item)
                 slots -= 1
             self._pending.extendleft(reversed(skipped))
@@ -509,24 +592,33 @@ class DownloadManager(QObject):
         with self._lock:
             entry = self._active.get(id_)
             if entry:
+                item = entry[0]
                 entry[2].cancel()
-                return
-            for it in list(self._pending):
-                if it.id == id_:
-                    it.status = "cancelled"
-                    it.error  = "Cancelled by user"
-                    self._pending.remove(it)
-                    self._failed.append(it)
-                    break
-            for it in list(self._paused):
-                if it.id == id_:
-                    it.status = "cancelled"
-                    it.error  = "Cancelled by user"
-                    self._paused.remove(it)
-                    self._failed.append(it)
-                    break
+                item.status = "cancelled"
+                item.error = "Cancelled by user"
+                self._resume_requested.discard(id_)
+                self._paused[:] = [i for i in self._paused if i.id != id_]
+            else:
+                for it in list(self._pending):
+                    if it.id == id_:
+                        it.status = "cancelled"
+                        it.error = "Cancelled by user"
+                        self._pending.remove(it)
+                        if all(i.id != it.id for i in self._failed):
+                            self._failed.append(it)
+                        break
+                for it in list(self._paused):
+                    if it.id == id_:
+                        it.status = "cancelled"
+                        it.error = "Cancelled by user"
+                        self._paused.remove(it)
+                        self._resume_requested.discard(id_)
+                        if all(i.id != it.id for i in self._failed):
+                            self._failed.append(it)
+                        break
         self._persist_queue()
         self.updated.emit()
+        self._dispatch()
 
     def pause(self, id_: str):
         with self._lock:
@@ -534,35 +626,90 @@ class DownloadManager(QObject):
             if not entry:
                 return
             item, thread, worker = entry
+            if item.status in ("paused", "cancelled"):
+                return
             worker.cancel()
             item.status = "paused"
-            item.error  = "Paused by user"
-            self._paused.append(item)
+            item.error = "Paused by user"
+            self._resume_requested.discard(id_)
+            if all(i.id != id_ for i in self._paused):
+                self._paused.append(item)
         self._persist_queue()
         self.updated.emit()
 
     def resume(self, id_: str):
+        waiting_for_worker = False
         with self._lock:
             item = next((i for i in self._paused if i.id == id_), None)
             if not item:
                 return
-            self._paused.remove(item)
-            item.status = "pending"
-            item.error  = ""
-            self._pending.append(item)
-        self._dispatch()
+            if item.id in self._active:
+                # The previous worker is still finishing. Defer the requeue
+                # until its done event has been consumed.
+                self._resume_requested.add(item.id)
+                item.error = ""
+                waiting_for_worker = True
+            else:
+                self._paused.remove(item)
+                item.status = "pending"
+                item.error = ""
+                item.processing_started_at = None
+                item.next_retry_at = None
+                self._pending.append(item)
+        if not waiting_for_worker:
+            self._dispatch()
         self._persist_queue()
         self.updated.emit()
 
     def cancel_all(self):
+        workers = []
+        threads = []
         with self._lock:
-            workers = [v[2] for v in self._active.values()]
-            threads = [v[1] for v in self._active.values()]
+            active_entries = list(self._active.values())
+            active_ids = {entry[0].id for entry in active_entries}
+            for item, thread, worker in active_entries:
+                item.status = "cancelled"
+                item.error = "Cancelled by user"
+                self._resume_requested.discard(item.id)
+                workers.append(worker)
+                threads.append(thread)
+
+            pending_items = list(self._pending)
+            paused_items = list(self._paused)
             self._pending.clear()
-        for w in workers:
-            w.cancel()
-        for t in threads:
-            t.join(timeout=3)
+            self._paused.clear()
+            for item in pending_items + paused_items:
+                if item.id in active_ids:
+                    continue
+                item.status = "cancelled"
+                item.error = "Cancelled by user"
+                self._resume_requested.discard(item.id)
+                if all(i.id != item.id for i in self._failed):
+                    self._failed.append(item)
+
+        for worker in workers:
+            worker.cancel()
+        for thread in threads:
+            thread.join(timeout=3)
+        self._persist_queue()
+        self.updated.emit()
+        self._dispatch()
+
+    def shutdown(self):
+        """Finalize finished work and leave unfinished work recoverable.
+
+        The exit flow cannot rely on the Qt timer running after QApplication.quit.
+        Drain events explicitly, then persist any worker that did not finish
+        before the process exits so a later start can queue it again.
+        """
+        self._drain_events()
+        self.cancel_all()
+        self._drain_events()
+        with self._lock:
+            for item, _, __ in self._active.values():
+                if item.status == "cancelled":
+                    item.status = "pending"
+                    item.error = "Interrupted — queued for next start"
         self._persist_queue()
         self.updated.emit()
 
@@ -591,25 +738,47 @@ class DownloadManager(QObject):
     def get_all(self) -> List[DLItem]:
         with self._lock:
             items = []
-            items.extend(item for item, _, __ in self._active.values())
-            items.extend(list(self._pending))
-            items.extend(list(self._paused))
-            items.extend(reversed(self._completed[-20:]))
-            items.extend(reversed(self._failed[-10:]))
+            seen = set()
+            groups = [
+                [entry[0] for entry in self._active.values()],
+                list(self._pending),
+                list(self._paused),
+                list(reversed(self._completed[-20:])),
+                list(reversed(self._failed[-10:])),
+            ]
+            for group in groups:
+                for item in group:
+                    if item.id not in seen:
+                        seen.add(item.id)
+                        items.append(item)
             return items
 
     def get_active(self) -> List[DLItem]:
         with self._lock:
-            return [item for item, _, __ in self._active.values()]
+            return [
+                item for item, _, __ in self._active.values()
+                if item.status not in ("paused", "cancelled")
+            ]
 
     def stats(self) -> dict:
         with self._lock:
+            active_items = [entry[0] for entry in self._active.values()]
+            paused_ids = {item.id for item in self._paused}
+            paused_ids.update(item.id for item in active_items if item.status == "paused")
+            active_count = sum(
+                item.status not in ("paused", "cancelled") for item in active_items
+            )
+            # A cancelled active item is already presented as failed in the
+            # UI, even while its worker is finishing.
+            failed_count = len(self._failed) + sum(
+                item.status == "cancelled" for item in active_items
+            )
             return {
-                "active":    len(self._active),
+                "active":    active_count,
                 "pending":   len(self._pending),
-                "paused":    len(self._paused),
+                "paused":    len(paused_ids),
                 "completed": len(self._completed),
-                "failed":    len(self._failed),
+                "failed":    failed_count,
             }
 
 download_manager = DownloadManager()

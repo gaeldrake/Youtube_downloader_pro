@@ -88,15 +88,21 @@ class History:
     def _load(self):
         if self._path.exists():
             try:
-                with open(self._path) as f:
-                    return json.load(f)
+                with open(self._path, encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, list):
+                    return [entry for entry in data[-1000:] if isinstance(entry, dict)]
             except Exception:
                 pass
         return []
 
     def save(self):
         with self._lock:
-            atomic_write_json(self._path, self._data[-1000:])
+            # Keep the in-memory history bounded too; otherwise every save
+            # silently discards older entries on disk while statistics and
+            # memory continue to grow without limit.
+            self._data = self._data[-1000:]
+            atomic_write_json(self._path, self._data)
 
     def add(self, entry: dict):
         entry["timestamp"] = datetime.now().isoformat()

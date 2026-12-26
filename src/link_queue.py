@@ -63,12 +63,15 @@ class LinkQueue(QObject):
         self._lock         = threading.Lock()
         self._max_parallel = 3
         self._pending_ids: deque = deque()
-        self._active_threads: Dict[str, threading.Thread] = {}
+        self._active_threads: Dict[str, tuple] = {}
+        self._attempts: Dict[str, int] = {}
         self._result_queue: _Queue = _Queue()
         self._poll_timer:     Optional[QTimer] = None
         self._watchdog_timer: Optional[QTimer] = None
 
     def start_watchdog(self):
+        if self._poll_timer is not None:
+            return
         self._poll_timer = QTimer(self)
         self._poll_timer.timeout.connect(self._drain_results)
         self._poll_timer.start(250)
@@ -80,21 +83,34 @@ class LinkQueue(QObject):
         changed = False
         while not self._result_queue.empty():
             try:
-                vid_id, success, info, error = self._result_queue.get_nowait()
+                vid_id, success, info, error, attempt = self._result_queue.get_nowait()
             except Exception:
                 break
-            self._apply_result(vid_id, success, info, error)
+            self._apply_result(vid_id, success, info, error, attempt)
             changed = True
         if changed:
             self.updated.emit()
 
-    def _apply_result(self, vid_id: str, success: bool, info: dict, error: str):
+    def _apply_result(self, vid_id: str, success: bool, info: dict, error: str,
+                      attempt: Optional[int] = None):
         with self._lock:
-            self._active_threads.pop(vid_id, None)
+            active = self._active_threads.get(vid_id)
+            if attempt is not None and attempt != self._attempts.get(vid_id):
+                # A timeout, removal, or retry started a newer attempt. Do not
+                # let its late result overwrite the current state.
+                if active and active[1] == attempt:
+                    self._active_threads.pop(vid_id, None)
+                self._dispatch_nolock()
+                return
+            if active and (attempt is None or active[1] == attempt):
+                self._active_threads.pop(vid_id, None)
             if vid_id not in self._links:
                 self._dispatch_nolock()
                 return
             item = self._links[vid_id]
+            if item.status != LinkStatus.PROCESSING:
+                self._dispatch_nolock()
+                return
             if success and info:
                 item.status   = LinkStatus.AVAILABLE
                 item.error    = ""
@@ -114,7 +130,7 @@ class LinkQueue(QObject):
                     ]
             else:
                 item.status = LinkStatus.FAILED
-                item.error  = error
+                item.error  = error or "Unable to fetch video information"
             item.started_at = None
             self._dispatch_nolock()
 
@@ -125,8 +141,11 @@ class LinkQueue(QObject):
             for vid_id, item in self._links.items():
                 if item.status == LinkStatus.PROCESSING and item.started_at:
                     if (now - item.started_at).total_seconds() > 90:
+                        # A timeout cancels only the current attempt. Its late
+                        # result must not revive or overwrite the item.
+                        self._attempts[vid_id] = self._attempts.get(vid_id, 0) + 1
                         item.status = LinkStatus.FAILED
-                        item.error  = "Timeout — info fetch took more than 90 s"
+                        item.error = "Timeout — info fetch took more than 90 s"
                         self._active_threads.pop(vid_id, None)
                         changed = True
             if changed:
@@ -139,9 +158,8 @@ class LinkQueue(QObject):
             self._dispatch_nolock()
 
     def _dispatch_nolock(self):
-        self._active_threads = {
-            k: v for k, v in self._active_threads.items() if v.is_alive()
-        }
+        # Keep completed entries until _apply_result consumes their result.
+        # Otherwise a fast worker can be dropped before its result is handled.
         while (len(self._active_threads) < self._max_parallel
                and self._pending_ids):
             vid_id = self._pending_ids.popleft()
@@ -152,16 +170,18 @@ class LinkQueue(QObject):
                 continue
             item.status     = LinkStatus.PROCESSING
             item.started_at = datetime.now()
+            attempt = self._attempts.get(vid_id, 0) + 1
+            self._attempts[vid_id] = attempt
             t = threading.Thread(
                 target=self._fetch_worker,
-                args=(vid_id, item.url),
+                args=(vid_id, item.url, attempt),
                 daemon=True,
                 name=f"yt-fetch-{vid_id[:8]}",
             )
-            self._active_threads[vid_id] = t
+            self._active_threads[vid_id] = (t, attempt)
             t.start()
 
-    def _fetch_worker(self, vid_id: str, url: str):
+    def _fetch_worker(self, vid_id: str, url: str, attempt: int):
         success     = False
         info_result = {}
         error_msg   = ""
@@ -180,11 +200,14 @@ class LinkQueue(QObject):
                 opts["playlistend"] = pl_start + pl_max - 1
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info_result = ydl.extract_info(url, download=False) or {}
-            success = True
+            if not info_result:
+                error_msg = "No video information returned"
+            else:
+                success = True
         except Exception as e:
             error_msg = _friendly_error(str(e))
         finally:
-            self._result_queue.put((vid_id, success, info_result, error_msg))
+            self._result_queue.put((vid_id, success, info_result, error_msg, attempt))
 
     # Public API
     def add(self, url: str) -> Optional[str]:
@@ -217,6 +240,9 @@ class LinkQueue(QObject):
             self._links.pop(vid_id, None)
             if vid_id in self._pending_ids:
                 self._pending_ids.remove(vid_id)
+            self._attempts[vid_id] = self._attempts.get(vid_id, 0) + 1
+            self._active_threads.pop(vid_id, None)
+            self._dispatch_nolock()
         self.updated.emit()
 
     def retry(self, vid_id: str):
@@ -248,6 +274,9 @@ class LinkQueue(QObject):
                 del self._links[k]
                 if k in self._pending_ids:
                     self._pending_ids.remove(k)
+                # Invalidate any in-flight result for this id as well.
+                self._attempts[k] = self._attempts.get(k, 0) + 1
+                self._active_threads.pop(k, None)
             self._dispatch_nolock()
         self.updated.emit()
 

@@ -55,11 +55,12 @@ class QueuePage(QWidget):
 
     def _confirm_cancel(self):
         st = download_manager.stats()
-        if st["active"] == 0 and st["pending"] == 0:
+        total = st["active"] + st["pending"] + st["paused"]
+        if total == 0:
             return
         if QMessageBox.question(
                 self, "Cancel All",
-                f"Cancel {st['active']} active and {st['pending']} pending downloads?",
+                f"Cancel {total} queued, paused, or active downloads?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
         ) == QMessageBox.StandardButton.Yes:
             download_manager.cancel_all()
@@ -137,7 +138,7 @@ class QueuePage(QWidget):
             pause_btn.setFixedSize(28, 28); pause_btn.setToolTip("Pause")
             top.addWidget(pause_btn)
 
-        if item.status in ("downloading", "pending", "retry_wait"):
+        if item.status in ("downloading", "processing", "pending", "retry_wait"):
             cancel_btn = make_btn("✕", "btn_icon",
                                   callback=lambda _, i=item: download_manager.cancel(i.id))
             cancel_btn.setFixedSize(28, 28); top.addWidget(cancel_btn)

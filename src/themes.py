@@ -64,10 +64,12 @@ THEMES = {
 CURRENT_THEME = "midnight"
 
 def T(key: str) -> str:
-    return THEMES[CURRENT_THEME].get(key, "#ff0000")
+    # Fall back to Midnight if an old/corrupt settings file contains an
+    # unknown theme instead of preventing the application from starting.
+    return THEMES.get(CURRENT_THEME, THEMES["midnight"]).get(key, "#ff0000")
 
 def build_stylesheet(theme_key: str) -> str:
-    t = THEMES[theme_key]
+    t = THEMES.get(theme_key, THEMES["midnight"])
     return f"""
 * {{ outline: none; }}
 QWidget {{
