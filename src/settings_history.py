@@ -4,7 +4,20 @@ from datetime import datetime
 from typing import List
 
 from .app_utils import atomic_write_json, get_app_data_dir
-from .utils import get_download_dir
+from .utils import extract_pinterest_id, get_download_dir, is_pinterest_url
+
+
+PINTEREST_SETTING_KEYS = (
+    "pinterest_naming",
+    "pinterest_naming_template",
+    "pinterest_organize_by",
+    "pinterest_save_metadata",
+    "pinterest_save_thumbnail",
+    "pinterest_skip_duplicates",
+    "pinterest_board_limit",
+    "pinterest_timeout",
+    "pinterest_max_filesize",
+)
 
 class Settings:
     _inst = None
@@ -47,6 +60,15 @@ class Settings:
             "notify_on_complete": True,
             "start_with_windows": False,
             "scheduled_start": "",
+            "pinterest_naming": "id",
+            "pinterest_naming_template": "{id}_{title}",
+            "pinterest_organize_by": "none",
+            "pinterest_save_metadata": False,
+            "pinterest_save_thumbnail": False,
+            "pinterest_skip_duplicates": True,
+            "pinterest_board_limit": 100,
+            "pinterest_timeout": 30,
+            "pinterest_max_filesize": 0,
         }
         self._lock = threading.Lock()
         self._data = self._load()
@@ -133,11 +155,14 @@ history  = History()
 def build_config(dl_type: str, quality: str = None, fmt: str = None, **overrides) -> dict:
     """Construit un dict de config cohérent et complet — utilisé par TOUS
     les points d'entrée de téléchargement pour éviter les oublis de réglages."""
-    key = "video" if dl_type == "video" else "audio"
+    dl_type = dl_type or "video"
+    key = "audio" if dl_type == "audio" else "video"
+    default_quality = "original" if dl_type == "image" else settings.get(f"{key}_quality")
+    default_format = "jpg" if dl_type == "image" else settings.get(f"{key}_format")
     cfg = {
         "type":          dl_type,
-        "quality":       quality or settings.get(f"{key}_quality"),
-        "format":        (fmt or settings.get(f"{key}_format")).lower(),
+        "quality":       quality or default_quality,
+        "format":        str(fmt or default_format).lower(),
         "subs":          settings.get("write_subs"),
         "sub_langs":     settings.get("sub_langs", ["en"]),
         "embed_subs":    settings.get("embed_subs"),
@@ -163,3 +188,44 @@ def build_config(dl_type: str, quality: str = None, fmt: str = None, **overrides
     }
     cfg.update(overrides)
     return cfg
+
+
+def pinterest_settings() -> dict:
+    """Return the frozen Pinterest options shared by all entry points."""
+    return {key: settings.get(key) for key in PINTEREST_SETTING_KEYS}
+
+
+def config_for_link(item, config: dict = None) -> dict:
+    """Build a download config without losing Pinterest media metadata.
+
+    ``item`` is normally a LinkItem.  The function deliberately accepts any
+    object with ``url`` and ``video_info`` so history redownloads can use it too.
+    YouTube configurations keep their existing shape and behavior.
+    """
+    if config is None:
+        media_type = (getattr(item, "video_info", {}) or {}).get("media_type")
+        config = build_config("image" if media_type == "image" else "video")
+    else:
+        config = dict(config)
+    if not is_pinterest_url(item.url):
+        return config
+
+    config["source"] = "pinterest"
+    video_info = getattr(item, "video_info", {}) or {}
+    requested_type = config.get("type", "video")
+    detected_type = video_info.get("media_type")
+    if detected_type == "board":
+        detected_type = None
+    config["media_type"] = (
+        config.get("media_type") or detected_type
+        or ("auto" if requested_type == "auto" else requested_type)
+    )
+    pinterest_data = video_info.get("pinterest")
+    if pinterest_data:
+        config["pinterest_data"] = pinterest_data
+    for key, value in pinterest_settings().items():
+        config.setdefault(key, value)
+    pin_id = video_info.get("id") or extract_pinterest_id(item.url)
+    if pin_id:
+        config["pin_id"] = str(pin_id)
+    return config

@@ -10,14 +10,18 @@ from ..link_queue import LinkItem
 from ..settings_history import build_config, settings
 from ..themes import T
 from ..ui_helpers import make_btn, make_label, pill, sep
-from ..utils import AUDIO_FORMATS, AUDIO_QUALITIES, VIDEO_FORMATS, VIDEO_QUALITIES
+from ..utils import (
+    AUDIO_FORMATS, AUDIO_QUALITIES, VIDEO_FORMATS, VIDEO_QUALITIES, is_pinterest_url,
+)
 
 
 class PlaylistDialog(QDialog):
     def __init__(self, link_item: LinkItem, parent=None):
         super().__init__(parent)
         self.link_item = link_item
-        self.setWindowTitle("Playlist — Select Videos")
+        self._pinterest = is_pinterest_url(link_item.url) or (
+            (link_item.video_info or {}).get("source") == "pinterest")
+        self.setWindowTitle("Board — Select Pins" if self._pinterest else "Playlist — Select Videos")
         self.setMinimumSize(600, 520)
         self.setStyleSheet(QApplication.instance().styleSheet())
         self._build()
@@ -29,10 +33,14 @@ class PlaylistDialog(QDialog):
 
         hdr = QHBoxLayout()
         title = make_label(self.link_item.title[:60] or "Playlist", bold=True, size=14)
-        count = pill(f"{self.link_item.playlist_count} videos", "playlist")
+        count = pill(
+            f"{self.link_item.playlist_count} pins" if self._pinterest
+            else f"{self.link_item.playlist_count} videos", "playlist")
         hdr.addWidget(title); hdr.addStretch(); hdr.addWidget(count)
         layout.addLayout(hdr)
-        layout.addWidget(make_label(f"Channel: {self.link_item.channel}", color=T("text2")))
+        layout.addWidget(make_label(
+            "Pinterest board" if self._pinterest else f"Channel: {self.link_item.channel}",
+            color=T("text2")))
         layout.addWidget(sep())
 
         sel_row = QHBoxLayout()
@@ -70,7 +78,10 @@ class PlaylistDialog(QDialog):
         layout.addWidget(sep())
         cfg_row = QHBoxLayout()
         cfg_row.addWidget(make_label("Type:"))
-        self.type_combo = QComboBox(); self.type_combo.addItems(["Video", "Audio Only"])
+        self.type_combo = QComboBox()
+        self.type_combo.addItems(
+            ["Media (Auto)", "Video", "Audio Only"] if self._pinterest
+            else ["Video", "Audio Only"])
         cfg_row.addWidget(self.type_combo)
         cfg_row.addWidget(make_label("Quality:"))
         self.quality_combo = QComboBox(); self.quality_combo.addItems(VIDEO_QUALITIES)
@@ -108,7 +119,7 @@ class PlaylistDialog(QDialog):
         self._count_lbl.setText(f"{n} selected")
 
     def _on_type_change(self, idx):
-        is_audio = idx == 1
+        is_audio = idx == (2 if self._pinterest else 1)
         self.quality_combo.clear(); self.format_combo.clear()
         if is_audio:
             self.quality_combo.addItems(AUDIO_QUALITIES)
@@ -116,12 +127,20 @@ class PlaylistDialog(QDialog):
         else:
             self.quality_combo.addItems(VIDEO_QUALITIES)
             self.format_combo.addItems(VIDEO_FORMATS)
+            if self._pinterest:
+                self.quality_combo.setCurrentText(settings.get("video_quality"))
+                self.format_combo.setCurrentText(settings.get("video_format"))
 
     def get_config(self):
-        is_audio = self.type_combo.currentIndex() == 1
+        index = self.type_combo.currentIndex()
+        if self._pinterest and index == 0:
+            dl_type = "auto"
+        else:
+            is_audio = index == (2 if self._pinterest else 1)
+            dl_type = "audio" if is_audio else "video"
         selected_indices = [i for i, cb in enumerate(self._checks) if cb.isChecked()]
         cfg = build_config(
-            "audio" if is_audio else "video",
+            dl_type,
             quality=self.quality_combo.currentText(),
             fmt=self.format_combo.currentText().lower(),
         )

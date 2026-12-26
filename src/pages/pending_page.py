@@ -10,10 +10,12 @@ from PySide6.QtWidgets import (
 from ..dialogs.playlist_dialog import PlaylistDialog
 from ..download_manager import DLItem, download_manager
 from ..link_queue import LinkItem, LinkStatus, link_queue
-from ..settings_history import build_config, settings
+from ..settings_history import config_for_link, settings
 from ..themes import T
 from ..ui_helpers import empty_state, make_btn, make_label, pill, scroll_area, sep
-from ..utils import fmt_dur, fmt_elapsed, fmt_views, get_available_audio_languages
+from ..utils import (
+    fmt_dur, fmt_elapsed, fmt_views, get_available_audio_languages, is_pinterest_url,
+)
 
 
 class PendingPage(QWidget):
@@ -100,8 +102,8 @@ class PendingPage(QWidget):
 
         if not items:
             msgs = {
-                "available":  ("🔗", "No videos ready",
-                               "Paste a URL on the Start page to begin"),
+                "available":  ("🔗", "No media ready",
+                               "Paste a YouTube or Pinterest URL on the Start page to begin"),
                 "processing": ("⟳", "No links are being processed",
                                "Add a URL on the Start page"),
                 "failed":     ("✕", "No failed links",
@@ -140,9 +142,17 @@ class PendingPage(QWidget):
         info.addWidget(make_label(title, bold=True))
 
         meta_parts = []
+        pinterest = is_pinterest_url(item.url)
+        media_type = (item.video_info or {}).get("media_type", "")
         if item.is_playlist:
-            meta_parts.append(f"📋 Playlist — {item.playlist_count} videos")
-        if item.status == LinkStatus.AVAILABLE:
+            meta_parts.append(
+                f"📋 Board — {item.playlist_count} pins" if pinterest
+                else f"📋 Playlist — {item.playlist_count} videos")
+        if item.status == LinkStatus.AVAILABLE and not (item.is_playlist and pinterest):
+            if media_type == "image":
+                meta_parts.append("🖼 Image")
+            elif pinterest:
+                meta_parts.append("📌 Pinterest video")
             if item.duration: meta_parts.append(fmt_dur(item.duration))
             if item.views:    meta_parts.append(f"{fmt_views(item.views)} views")
             if item.channel:  meta_parts.append(item.channel[:30])
@@ -156,7 +166,7 @@ class PendingPage(QWidget):
             if item.started_at:
                 secs    = (datetime.now() - item.started_at).total_seconds()
                 elapsed = f" — {fmt_elapsed(secs)}"
-            meta_parts.append(f"⟳ Fetching video info{elapsed}…")
+            meta_parts.append(f"⟳ Fetching media info{elapsed}…")
         else:
             meta_parts.append("Waiting in queue…")
 
@@ -164,8 +174,11 @@ class PendingPage(QWidget):
         info.addWidget(make_label(" · ".join(meta_parts), color=meta_color))
         row.addLayout(info); row.addStretch()
 
-        if item.is_playlist:        row.addWidget(pill("PLAYLIST", "playlist"))
-        elif item.status == LinkStatus.AVAILABLE: row.addWidget(pill("READY", "success"))
+        if item.is_playlist:
+            row.addWidget(pill("BOARD" if pinterest else "PLAYLIST", "playlist"))
+        elif item.status == LinkStatus.AVAILABLE:
+            label = "IMAGE" if media_type == "image" else ("PINTEREST" if pinterest else "READY")
+            row.addWidget(pill(label, "info" if pinterest else "success"))
 
         if item.status == LinkStatus.AVAILABLE:
             if item.is_playlist:
@@ -206,8 +219,7 @@ class PendingPage(QWidget):
         dlg.exec()
 
     def _download_item(self, item: LinkItem, config: dict = None):
-        if config is None:
-            config = build_config("video")
+        config = config_for_link(item, config)
         dl_item = DLItem(
             id=str(uuid.uuid4()), url=item.url, title=item.title,
             config=config, save_path=settings.get("download_path"),
@@ -224,6 +236,26 @@ class PendingPage(QWidget):
         selected = cfg.pop("selected_indices", [])
         entries  = item.playlist_entries
         if not selected:
+            return
+        if is_pinterest_url(item.url):
+            # A board is a collection of independent pins, not a single
+            # yt-dlp playlist item.  Enqueue each selected pin separately.
+            for idx in selected:
+                if idx >= len(entries):
+                    continue
+                entry = entries[idx]
+                url = entry.get("url", "")
+                if not url:
+                    continue
+                sub = LinkItem(
+                    url=url,
+                    video_id=entry.get("id") or str(uuid.uuid4()),
+                    status=LinkStatus.AVAILABLE,
+                    title=entry.get("title", "Unknown"),
+                    video_info=entry,
+                )
+                self._download_item(sub, cfg)
+            link_queue.remove(item.video_id)
             return
         if len(selected) == len(entries):
             self._download_item(item, cfg)

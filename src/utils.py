@@ -3,6 +3,7 @@ import re
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional
+from urllib.parse import urlparse
 
 def get_download_dir() -> str:
     if sys.platform == "win32":
@@ -30,13 +31,77 @@ _YT_PATTERNS = [
     r'^(https?://)?(www\.)?youtube\.com/user/[\w-]+',
 ]
 
+_PINTEREST_HOST = re.compile(r'^(?:www\.)?pinterest\.[a-z]{2,3}(?:\.[a-z]{2})?$', re.I)
+_PINTEREST_PIN_PATH = re.compile(r'^/pin/(?:[^/?#]*-)?\d+(?:[-/?#]|$)', re.I)
+_PINTEREST_BOARD_PATH = re.compile(r'^/[^/]+/board/[^/]+', re.I)
+
+
+def _pinterest_parts(url: str):
+    """Return ``(parsed_url, kind)`` for a supported public Pinterest URL."""
+    if not url or not isinstance(url, str):
+        return None
+    candidate = url.strip()
+    if not candidate:
+        return None
+    if not re.match(r'^https?://', candidate, re.I):
+        candidate = 'https://' + candidate
+    try:
+        parsed = urlparse(candidate)
+        if parsed.scheme.lower() not in ('http', 'https') or not parsed.hostname:
+            return None
+        host = parsed.hostname.lower().rstrip('.')
+        path = parsed.path or '/'
+        if host in ('pin.it', 'www.pin.it'):
+            # Short links contain exactly one path segment.  Reject nested
+            # or malformed pin.it URLs instead of sending them to the network.
+            return (parsed, 'short') if re.fullmatch(r'/[^/]+/?', path) else None
+        if not _PINTEREST_HOST.match(host):
+            return None
+        if _PINTEREST_PIN_PATH.match(path):
+            return parsed, 'pin'
+        if _PINTEREST_BOARD_PATH.match(path):
+            return parsed, 'board'
+    except (TypeError, ValueError):
+        return None
+    return None
+
+
+def pinterest_kind(url: str) -> Optional[str]:
+    parts = _pinterest_parts(url)
+    return parts[1] if parts else None
+
+
+def is_pinterest_url(url: str) -> bool:
+    return _pinterest_parts(url) is not None
+
+
+def is_pinterest_board_url(url: str) -> bool:
+    return pinterest_kind(url) == 'board'
+
+
+def extract_pinterest_id(url: str) -> Optional[str]:
+    """Extract a numeric pin ID, or return ``None`` for boards/short URLs."""
+    parts = _pinterest_parts(url)
+    if not parts or parts[1] != 'pin':
+        return None
+    path = parts[0].path or ''
+    # Prefer the canonical numeric-first form when a slug also contains
+    # digits; otherwise accept the localized ``slug-ID`` form.
+    match = re.match(r'^/pin/(\d+)(?:[-/?#]|$)', path, re.I)
+    if not match:
+        match = re.match(r'^/pin/[^/?#]*-(\d+)(?:[-/?#]|$)', path, re.I)
+    return match.group(1) if match else None
+
+
 def validate_url(url: str) -> bool:
     if not url or not isinstance(url, str):
         return False
     url = url.strip()
-    return any(re.match(p, url) for p in _YT_PATTERNS)
+    return any(re.match(p, url) for p in _YT_PATTERNS) or is_pinterest_url(url)
 
 def is_playlist_url(url: str) -> bool:
+    if is_pinterest_url(url):
+        return is_pinterest_board_url(url)
     return bool(re.search(r'[?&]list=', url) or
                 re.search(r'youtube\.com/(playlist|channel|c/|user/|@)', url))
 
@@ -127,6 +192,7 @@ _RETRYABLE_PATTERNS = [
     r'HTTP Error 429', r'HTTP Error 403', r'urlopen error',
     r'Connection refused', r'Timeout', r'Network',
     r'Connection reset', r'Remote end closed',
+    r'(?:Pinterest|Media) returned HTTP (?:429|500|502|503|504)',
 ]
 
 def _is_retryable(error: str) -> bool:

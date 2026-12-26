@@ -36,9 +36,9 @@ class StartPage(QWidget):
         c_layout.addWidget(title)
 
         sub = make_label(
-            "Open the floating download window to quickly paste and download videos.\n"
-            "URLs copied to the clipboard are detected automatically. You can also\n"
-            "paste a link here, drag-and-drop links, or use batch import.",
+            "Open the floating download window to quickly paste and download media.\n"
+            "YouTube and Pinterest URLs copied to the clipboard are detected automatically.\n"
+            "You can also paste a link here, drag-and-drop links, or use batch import.",
             color=T("text2"))
         sub.setAlignment(Qt.AlignmentFlag.AlignCenter); sub.setWordWrap(True)
         c_layout.addWidget(sub)
@@ -53,7 +53,7 @@ class StartPage(QWidget):
         url_row = QHBoxLayout()
         self._url_entry = QLineEdit()
         self._url_entry.setObjectName("url_bar")
-        self._url_entry.setPlaceholderText("https://youtube.com/watch?v=…  (Ctrl+L to focus)")
+        self._url_entry.setPlaceholderText("YouTube or Pinterest URL  (Ctrl+L to focus)")
         self._url_entry.setFixedHeight(46)
         self._url_entry.returnPressed.connect(self._on_submit)
         url_row.addWidget(self._url_entry)
@@ -73,7 +73,7 @@ class StartPage(QWidget):
         c_layout.addWidget(shortcut_hint)
 
         tips_row = QHBoxLayout()
-        for tip in ["Single Video", "Playlist", "Shorts", "Live Stream"]:
+        for tip in ["Video", "Playlist", "Pinterest", "Boards / Images"]:
             tips_row.addWidget(pill("✓ " + tip, "success"))
         c_layout.addLayout(tips_row)
 
@@ -112,7 +112,7 @@ class StartPage(QWidget):
         if not url:
             return
         if not validate_url(url):
-            self._set_status("⚠ Not a valid YouTube URL", T("warning"))
+            self._set_status("⚠ Not a valid YouTube or Pinterest URL", T("warning"))
             return
         result = link_queue.add(url)
         if result:

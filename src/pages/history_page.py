@@ -6,7 +6,8 @@ from PySide6.QtWidgets import (
 )
 
 from ..download_manager import DLItem, download_manager
-from ..settings_history import build_config, history, settings
+from ..link_queue import LinkItem
+from ..settings_history import build_config, config_for_link, history, settings
 from ..themes import T
 from ..ui_helpers import empty_state, make_btn, make_label, scroll_area
 from ..utils import fmt_bytes, validate_url
@@ -36,7 +37,7 @@ class HistoryPage(QWidget):
         filt_row.addWidget(self.search, stretch=2)
 
         self.type_filter = QComboBox()
-        self.type_filter.addItems(["All Types", "Video", "Audio"])
+        self.type_filter.addItems(["All Types", "Video", "Audio", "Image"])
         self.type_filter.currentIndexChanged.connect(self.refresh)
         filt_row.addWidget(self.type_filter)
 
@@ -64,9 +65,14 @@ class HistoryPage(QWidget):
             entries = [e for e in entries
                        if q in e.get("title","").lower() or q in e.get("url","").lower()]
 
-        type_f = self.type_filter.currentText()
-        if type_f != "All Types":
-            entries = [e for e in entries if e.get("type","").lower() == type_f.lower()]
+        type_f = self.type_filter.currentText().lower()
+        if type_f != "all types":
+            def entry_type(entry):
+                requested = (entry.get("type") or "").lower()
+                if requested in ("video", "audio", "image"):
+                    return requested
+                return (entry.get("media_type") or requested or "video").lower()
+            entries = [e for e in entries if entry_type(e) == type_f]
 
         status_f = self.status_filter.currentText()
         if status_f != "All Status":
@@ -98,7 +104,16 @@ class HistoryPage(QWidget):
         info = QVBoxLayout(); info.setSpacing(2)
         title = entry.get("title","Unknown")[:65]
         info.addWidget(make_label(title, bold=True))
-        meta = f"{entry.get('type','').upper()}  ·  {entry.get('quality','')}  ·  {entry.get('format','').upper()}"
+        requested_type = entry.get("type", "video") or "video"
+        display_type = requested_type
+        if requested_type == "auto":
+            display_type = entry.get("media_type", "auto")
+        meta = f"{str(display_type).upper()}  ·  {entry.get('quality','')}  ·  {entry.get('format','').upper()}"
+        if entry.get("source") == "pinterest":
+            meta += "  ·  PINTEREST"
+        if (entry.get("media_type") == "image"
+                and str(display_type).lower() != "image"):
+            meta += "  ·  IMAGE"
         if entry.get("filesize"):
             meta += f"  ·  {fmt_bytes(entry['filesize'])}"
         if entry.get("is_playlist"):
@@ -127,6 +142,20 @@ class HistoryPage(QWidget):
             quality=entry.get("quality") or None,
             fmt=entry.get("format") or None,
         )
+        link = LinkItem(
+            url=url,
+            video_id=str(uuid.uuid4()),
+            title=entry.get("title", "Unknown"),
+            video_info={
+                "source": entry.get("source", "youtube"),
+                "media_type": entry.get("media_type", entry.get("type", "video")),
+            },
+        )
+        cfg = config_for_link(link, cfg)
+        if entry.get("media_type"):
+            cfg["media_type"] = entry["media_type"]
+        if entry.get("pin_id"):
+            cfg["pin_id"] = entry["pin_id"]
         dl_item = DLItem(
             id=str(uuid.uuid4()), url=url, title=entry.get("title", "Unknown"),
             config=cfg, save_path=settings.get("download_path"),
