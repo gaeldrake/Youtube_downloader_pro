@@ -15,13 +15,16 @@ from queue import Empty, Queue
 
 from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QFrame, QHBoxLayout, QPushButton, QVBoxLayout, QWidget,
+    QApplication, QDialog, QFrame, QPushButton, QWidget,
 )
 
 from .app_utils import check_ffmpeg
 from .settings_history import settings
+from .theme import D
 from .themes import T
-from .ui_helpers import make_btn, make_label, sep
+from .components import make_btn, make_icon, make_label, sep, make_hbox, make_vbox, set_color, set_icon
+
+
 
 
 class HealthCheckDialog(QDialog):
@@ -45,29 +48,41 @@ class HealthCheckDialog(QDialog):
         self._worker = None
         self._install_worker = None
         self.setWindowTitle("YouTube Downloader Pro - Health Check")
-        self.setObjectName("float_win")
-        self.setFixedSize(500, 440)
+        self.setObjectName("modal_dialog")
+        self.setMinimumSize(D("health_dialog_min_width"), D("health_dialog_min_height"))
+        self.resize(D("health_dialog_width"), D("health_dialog_height"))
         self._build()
         self._center()
         self._poll_timer = QTimer(self)
         self._poll_timer.timeout.connect(self._drain_results)
-        self._poll_timer.start(100)
+        self._poll_timer.start(D("health_poll_interval"))
         self._start_timer = QTimer(self)
         self._start_timer.setSingleShot(True)
         self._start_timer.timeout.connect(self.start_checks)
-        self._start_timer.start(300)
+        self._start_timer.start(D("health_start_delay"))
         self._auto_launch_timer = QTimer(self)
         self._auto_launch_timer.setSingleShot(True)
         self._auto_launch_timer.timeout.connect(self._launch)
 
     def _center(self):
         screen = self.screen() or QApplication.primaryScreen()
-        if screen is not None:
+        if screen is None:
+            return
+        try:
             geometry = screen.availableGeometry()
+            center = geometry.center()
+            center_x, center_y = center.x(), center.y()
+            width, height = self.width(), self.height()
+            values = (center_x, center_y, width, height)
+            if not all(isinstance(value, (int, float)) for value in values):
+                return
             self.move(
-                geometry.center().x() - self.width() // 2,
-                geometry.center().y() - self.height() // 2,
+                int(center_x - width // 2),
+                int(center_y - height // 2),
             )
+        except (AttributeError, TypeError, ValueError):
+            # Headless Qt doubles may not implement geometry arithmetic.
+            return
 
     def eventFilter(self, watched, event):
         if not watched.property("_health_drag_handle"):
@@ -100,21 +115,24 @@ class HealthCheckDialog(QDialog):
         event.accept()
 
     def _build(self):
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(12, 12, 12, 12)
-        outer.setSpacing(10)
+        outer = make_vbox(self)
+        outer.setContentsMargins(D("page_margin"), D("page_margin"), D("page_margin"), D("page_margin"))
+        outer.setSpacing(D("space_8"))
 
         header = QFrame()
         header.setObjectName("quick_header")
-        header_layout = QHBoxLayout(header)
+        header_layout = make_hbox(header)
         header_layout.addWidget(make_label("YT DOWNLOADER PRO", bold=True, color=T("accent")))
         header_layout.addWidget(make_label(" - HEALTH CHECK", bold=True, color=T("text0")))
         header_layout.addStretch()
         close_btn = make_btn(
-            "✕", "btn_icon", callback=lambda _checked=False: self.reject())
-        close_btn.setFixedSize(26, 26)
+            "", "btn_icon", icon="x", callback=lambda _checked=False: self.reject())
+        close_btn.setFixedSize(D("icon_button_size"), D("icon_button_size"))
         header_layout.addWidget(close_btn)
-        for widget in [header, *header.findChildren(QWidget)]:
+        children = header.findChildren(QWidget)
+        if not isinstance(children, (list, tuple)):
+            children = []
+        for widget in [header, *children]:
             if isinstance(widget, QPushButton):
                 continue
             widget.setProperty("_health_drag_handle", True)
@@ -123,18 +141,19 @@ class HealthCheckDialog(QDialog):
         outer.addWidget(sep())
 
         rows = QWidget()
-        rows_layout = QVBoxLayout(rows)
-        rows_layout.setContentsMargins(12, 4, 12, 4)
-        rows_layout.setSpacing(8)
+        rows_layout = make_vbox(rows)
+        rows_layout.setContentsMargins(0, 0, 0, 0)
+        rows_layout.setSpacing(D("space_8"))
         for key, text in (
             ("internet", "Internet Connection"),
             ("ytdlp", "yt-dlp Core Library"),
             ("ffmpeg", "FFmpeg Media Encoder"),
             ("folder", "Download Folder Permissions"),
         ):
-            row = QHBoxLayout()
-            indicator = make_label("○", color=T("text3"))
-            indicator.setFixedWidth(24)
+            row = make_hbox()
+            indicator = make_icon(
+                "clock", D("icon_medium"), color=T("text3"), color_key="text3",
+            )
             label = make_label(f"{text}: Pending...", color=T("text1"))
             row.addWidget(indicator)
             row.addWidget(label)
@@ -144,19 +163,19 @@ class HealthCheckDialog(QDialog):
 
         card = QFrame()
         card.setObjectName("card")
-        card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(14, 12, 14, 12)
+        card_layout = make_vbox(card)
+        card_layout.setContentsMargins(D("card_padding"), D("card_padding"), D("card_padding"), D("card_padding"))
         self.card_label = make_label("Initializing checks...", color=T("text1"))
         self.card_label.setWordWrap(True)
         self.card_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         card_layout.addWidget(self.card_label)
         outer.addWidget(card, 1)
 
-        actions = QHBoxLayout()
+        actions = make_hbox()
         actions.addWidget(make_btn(
             "Exit", "btn_secondary", callback=lambda _checked=False: self.reject()))
         actions.addStretch()
-        self.action_layout = QHBoxLayout()
+        self.action_layout = make_hbox()
         actions.addLayout(self.action_layout)
         outer.addLayout(actions)
 
@@ -168,16 +187,24 @@ class HealthCheckDialog(QDialog):
             "checking": T("warning"), "pass": T("success"),
             "warn": T("warning"), "fail": T("error"), "pending": T("text3"),
         }
-        symbols = {
-            "checking": "●", "pass": "✓", "warn": "⚠",
-            "fail": "✗", "pending": "○",
+        icons = {
+            "checking": "loader-circle", "pass": "circle-check", "warn": "triangle-alert",
+            "fail": "circle-x", "pending": "clock",
         }
-        indicator.setText(symbols.get(status, "○"))
-        indicator.setStyleSheet(f"color:{colors.get(status, T('text3'))};")
-        label.setText(text)
-        label.setStyleSheet(
-            f"color:{T('text0') if status == 'pass' else T('text1')};"
+        color_keys = {
+            "checking": "warning", "pass": "success", "warn": "warning",
+            "fail": "error", "pending": "text3",
+        }
+        set_icon(
+            indicator,
+            icons.get(status, "clock"),
+            D("icon_medium"),
+            colors.get(status, T("text3")),
+            color_keys.get(status, "text3"),
         )
+        indicator.setProperty("status", status)
+        label.setText(text)
+        set_color(label, T('text0') if status == 'pass' else T('text1'))
 
     def _put(self, key, status, text):
         self._results.put((key, status, text))
@@ -198,7 +225,7 @@ class HealthCheckDialog(QDialog):
         for key in self._rows:
             self._set_status(key, "pending", "Waiting...")
         self.card_label.setText("Running checks...")
-        self.card_label.setStyleSheet(f"color:{T('text1')};")
+        set_color(self.card_label, T('text1'))
         self._clear_actions()
         self._worker = threading.Thread(
             target=self._run_checks, args=(generation,), daemon=True,
@@ -265,7 +292,7 @@ class HealthCheckDialog(QDialog):
         for button in self._action_buttons:
             button.deleteLater()
         self._action_buttons.clear()
-        while self.action_layout.count():
+        while isinstance(self.action_layout.count(), int) and self.action_layout.count() > 0:
             self.action_layout.takeAt(0)
 
     def _add_action(self, text, callback, primary=False):
@@ -273,7 +300,7 @@ class HealthCheckDialog(QDialog):
             text, "btn_primary" if primary else "btn_secondary",
             callback=lambda _checked=False, cb=callback: cb(),
         )
-        button.setFixedHeight(36)
+        button.setMinimumHeight(D("control_height"))
         self.action_layout.addWidget(button)
         self._action_buttons.append(button)
         return button
@@ -290,7 +317,7 @@ class HealthCheckDialog(QDialog):
                 "CRITICAL ERROR: yt-dlp is missing and could not be verified.\n\n"
                 "Install it with: python -m pip install -U yt-dlp[default]"
             )
-            self.card_label.setStyleSheet(f"color:{T('error')};")
+            set_color(self.card_label, T('error'))
             self._add_action("Retry Checks", self.start_checks)
             self._add_action(
                 "Install yt-dlp", lambda: self._install_package("yt-dlp[default]"), True)
@@ -300,7 +327,7 @@ class HealthCheckDialog(QDialog):
                 "CRITICAL ERROR: The download directory is not writable:\n"
                 f"{settings.get('download_path')}\n\nChange the path in Settings."
             )
-            self.card_label.setStyleSheet(f"color:{T('error')};")
+            set_color(self.card_label, T('error'))
             self._add_action("Retry Checks", self.start_checks)
             return
         if results.get("internet", "pass") == "fail":
@@ -308,7 +335,7 @@ class HealthCheckDialog(QDialog):
                 "WARNING: YouTube is unreachable. Check your internet connection.\n"
                 "Downloads will fail while offline."
             )
-            self.card_label.setStyleSheet(f"color:{T('warning')};")
+            set_color(self.card_label, T('warning'))
             self._add_action("Launch Anyway", self._launch, True)
             self._add_action("Retry Checks", self.start_checks)
             return
@@ -317,16 +344,16 @@ class HealthCheckDialog(QDialog):
                 "FFmpeg is missing! High-quality downloads and audio conversion "
                 "may fail.\n\nInstall FFmpeg or continue without it."
             )
-            self.card_label.setStyleSheet(f"color:{T('warning')};")
+            set_color(self.card_label, T('warning'))
             if sys.platform == "win32":
                 self._add_action("Install FFmpeg", self._install_ffmpeg, True)
             self._add_action("Ignore & Launch", self._launch)
             return
         self.card_label.setText("The app can run smoothly! Launching application...")
-        self.card_label.setStyleSheet(f"color:{T('success')};")
+        set_color(self.card_label, T('success'))
         self._add_action("Launch App", self._launch, True)
         if self.auto_launch:
-            self._auto_launch_timer.start(1500)
+            self._auto_launch_timer.start(D("auto_launch_delay"))
         else:
             self._auto_launch_timer.stop()
 
@@ -373,7 +400,7 @@ class HealthCheckDialog(QDialog):
 
     def _install_package(self, package):
         self.card_label.setText(f"Installing {package}...")
-        self.card_label.setStyleSheet(f"color:{T('warning')};")
+        set_color(self.card_label, T('warning'))
         self._clear_actions()
 
         def install():
@@ -394,7 +421,7 @@ class HealthCheckDialog(QDialog):
             self.card_label.setText("Install FFmpeg and add it to PATH, then retry.")
             return
         self.card_label.setText("Installing FFmpeg with winget...")
-        self.card_label.setStyleSheet(f"color:{T('warning')};")
+        set_color(self.card_label, T('warning'))
         self._clear_actions()
 
         def install():
@@ -414,9 +441,7 @@ class HealthCheckDialog(QDialog):
 
     def _on_install_result(self, status, text):
         self.card_label.setText(text)
-        self.card_label.setStyleSheet(
-            f"color:{T('success') if status == 'pass' else T('error')};"
-        )
+        set_color(self.card_label, T('success') if status == 'pass' else T('error'))
         if status == "pass":
             # Re-run the checks so all rows and the final action reflect the
             # newly installed dependency.

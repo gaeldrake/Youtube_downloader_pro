@@ -2,16 +2,13 @@ import uuid
 from pathlib import Path
 from typing import List, Optional
 
-from PySide6.QtCore import QEvent, Qt, QPoint, QRect, QTimer, QUrl, Signal
-from PySide6.QtGui import (
-    QBrush, QColor, QDesktopServices, QDragEnterEvent, QDropEvent, QIcon,
-    QKeySequence, QPainter, QPen, QPixmap, QShortcut,
-)
+from PySide6.QtCore import QEvent, QSettings, Qt, QPoint, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QDragEnterEvent, QDropEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QComboBox, QDialog, QFrame, QHBoxLayout,
-    QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressBar,
-    QPushButton, QRadioButton, QScrollArea, QStackedWidget, QSystemTrayIcon,
-    QVBoxLayout, QWidget,
+    QApplication, QButtonGroup, QDialog, QFrame,
+    QMainWindow, QMenu, QMessageBox, QProgressBar,
+    QPushButton, QRadioButton, QScrollArea, QSizePolicy, QStackedWidget,
+    QSystemTrayIcon, QWidget,
 )
 
 from . import themes as _themes
@@ -20,14 +17,21 @@ from .dialogs.playlist_dialog import PlaylistDialog
 from .dialogs.shortcut_overlay import ShortcutOverlay
 from .download_manager import DLItem, download_manager
 from .link_queue import LinkItem, LinkStatus, link_queue
-from .pages import HistoryPage, PendingPage, QueuePage, SettingsPage, StartPage
+from .views import HistoryPage, PendingPage, QueuePage, SettingsPage, StartPage
 from .quick_window_pages import (
     PinterestOptionsContent, QuickBatchContent, QuickCategoryContent,
     QuickMainContent, QuickOptionsContent,
 )
 from .settings_history import build_config, config_for_link, settings
+from .theme import D, load_inter_font
 from .themes import T, build_stylesheet
-from .ui_helpers import make_btn, make_label, sep
+from .components import (
+    make_btn, make_label, make_icon, set_qicon,
+    refresh_icon, refresh_theme_icons, sep, make_hbox, make_vbox, set_color,
+    make_status_message, make_line_edit, make_combo,
+)
+
+
 from .utils import (
     AUDIO_FORMATS, AUDIO_QUALITIES, extract_facebook_id, extract_instagram_id,
     extract_pinterest_id, extract_video_id, fmt_dur, fmt_views,
@@ -49,24 +53,24 @@ class _MiniContent(_FloatContent):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 12, 16, 12); layout.setSpacing(8)
+        layout = make_vbox(self)
+        layout.setContentsMargins(D("page_margin"), D("page_margin"), D("page_margin"), D("page_margin")); layout.setSpacing(D("space_8"))
 
         header = QFrame()
         header.setObjectName("quick_header")
-        hdr = QHBoxLayout(header)
-        hdr.addWidget(make_label("📥 DOWNLOADER PRO", bold=True, color=T("text2")))
+        hdr = make_hbox(header)
+        hdr.addWidget(make_label("DOWNLOADER PRO", bold=True, color=T("text2")))
         hdr.addStretch()
         layout.addWidget(header)
 
-        self._url_edit = QLineEdit()
+        self._url_edit = make_line_edit()
         self._url_edit.setObjectName("url_bar")
         self._url_edit.setPlaceholderText("Paste a supported media URL and press Enter…")
-        self._url_edit.setFixedHeight(40)
+        self._url_edit.setMinimumHeight(D("control_height"))
         self._url_edit.returnPressed.connect(self._submit)
         layout.addWidget(self._url_edit)
 
-        self._status = make_label("", color=T("text2"))
+        self._status = make_status_message(color=T("text2"))
         self._status.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self._status)
 
@@ -75,17 +79,20 @@ class _MiniContent(_FloatContent):
         if not url:
             return
         if is_instagram_profile_url(url):
-            self._set_status("ℹ Use the Instagram profile action instead", T("info"))
+            self._set_status("Use the Instagram profile action instead", T("info"))
         elif validate_url(url):
             self._url_edit.clear()
-            self._set_status("✓ Added", T("success"))
+            self._set_status("Added", T("success"))
             self.url_submitted.emit(url)
         else:
-            self._set_status("⚠ Not a valid supported media URL", T("warning"))
+            self._set_status(
+                "Not a valid supported media URL — check the link and try again",
+                T("warning"),
+            )
 
     def _set_status(self, msg: str, color: str):
-        self._status.setText(msg); self._status.setStyleSheet(f"color: {color};")
-        QTimer.singleShot(2500, lambda: self._status.setText(""))
+        self._status.setText(msg); set_color(self._status, color)
+        QTimer.singleShot(D("status_message_duration"), lambda: self._status.setText(""))
 
     def set_url(self, url: str):
         self._url_edit.setText(url)
@@ -107,27 +114,27 @@ class _VideoContent(_FloatContent):
         self._build()
 
     def _build(self):
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 14, 16, 14); layout.setSpacing(10)
+        layout = make_vbox(self)
+        layout.setContentsMargins(D("page_margin"), D("page_margin"), D("page_margin"), D("page_margin")); layout.setSpacing(D("space_8"))
 
         header = QFrame()
         header.setObjectName("quick_header")
-        hdr = QHBoxLayout(header)
+        hdr = make_hbox(header)
         status_color = T("playlist") if self._item.is_playlist else T("success")
-        status_text  = "📋 PLAYLIST" if self._item.is_playlist else "▶ VIDEO READY"
+        status_text  = "PLAYLIST" if self._item.is_playlist else "VIDEO READY"
         hdr.addWidget(make_label(status_text, bold=True, color=status_color))
         hdr.addStretch()
         close_btn = make_btn(
-            "✕", "btn_icon",
+            "", "btn_icon", icon="x",
             callback=lambda _checked=False: self.collapse_requested.emit(),
         )
-        close_btn.setFixedSize(24, 24); hdr.addWidget(close_btn)
+        close_btn.setFixedSize(D("icon_button_size"), D("icon_button_size")); hdr.addWidget(close_btn)
         layout.addWidget(header)
 
         info_card = QFrame(); info_card.setObjectName("card")
-        info_layout = QVBoxLayout(info_card)
-        info_layout.setContentsMargins(12, 10, 12, 10); info_layout.setSpacing(4)
-        title = self._item.title[:52] + ("…" if len(self._item.title) > 52 else "")
+        info_layout = make_vbox(info_card)
+        info_layout.setContentsMargins(D("card_padding"), D("card_padding"), D("card_padding"), D("card_padding")); info_layout.setSpacing(D("space_4"))
+        title = self._item.title
         title_lbl = make_label(title, bold=True); title_lbl.setWordWrap(True)
         info_layout.addWidget(title_lbl)
 
@@ -137,23 +144,23 @@ class _VideoContent(_FloatContent):
         else:
             if self._item.duration: meta_parts.append(fmt_dur(self._item.duration))
             if self._item.views:    meta_parts.append(f"{fmt_views(self._item.views)} views")
-        if self._item.channel: meta_parts.append(self._item.channel[:28])
+        if self._item.channel: meta_parts.append(self._item.channel)
         if meta_parts:
             info_layout.addWidget(make_label("  ·  ".join(meta_parts), color=T("text2")))
         layout.addWidget(info_card)
 
         layout.addWidget(make_label("QUICK DOWNLOAD", "section_label"))
         if self._item.is_playlist:
-            pl_btn = make_btn("📋  Select & Download", "btn_primary",
+            pl_btn = make_btn("Select & Download", "btn_primary",
                               callback=self._playlist_dialog)
-            pl_btn.setFixedHeight(42); layout.addWidget(pl_btn)
+            pl_btn.setMinimumHeight(D("control_height")); layout.addWidget(pl_btn)
         else:
-            q_row = QHBoxLayout()
-            vid_btn = make_btn("▶  Video", "btn_primary",
+            q_row = make_hbox()
+            vid_btn = make_btn("Video", "btn_primary", icon="play",
                                callback=lambda: self._quick_dl("video"))
-            vid_btn.setFixedHeight(42)
-            aud_btn = QPushButton("♪  Audio"); aud_btn.setObjectName("btn_secondary")
-            aud_btn.setFixedHeight(42); aud_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            vid_btn.setMinimumHeight(D("control_height"))
+            aud_btn = QPushButton("Audio"); aud_btn.setObjectName("btn_secondary")
+            aud_btn.setFixedHeight(D("control_height")); aud_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             aud_btn.clicked.connect(lambda: self._quick_dl("audio"))
             q_row.addWidget(vid_btn); q_row.addWidget(aud_btn)
             layout.addLayout(q_row)
@@ -161,9 +168,9 @@ class _VideoContent(_FloatContent):
             layout.addWidget(sep())
             layout.addWidget(make_label("CUSTOM OPTIONS", "section_label"))
 
-            opt_row = QHBoxLayout()
+            opt_row = make_vbox(spacing="space_8")
             opt_row.addWidget(make_label("Quality:"))
-            self._q_combo = QComboBox()
+            self._q_combo = make_combo()
             dynamic_q = get_available_video_qualities(self._item.video_info)
             if dynamic_q:
                 for h, label in dynamic_q:
@@ -175,16 +182,16 @@ class _VideoContent(_FloatContent):
             opt_row.addWidget(self._q_combo)
 
             opt_row.addWidget(make_label("Format:"))
-            self._fmt_combo = QComboBox(); self._fmt_combo.addItems(VIDEO_FORMATS)
+            self._fmt_combo = make_combo(); self._fmt_combo.addItems(VIDEO_FORMATS)
             self._fmt_combo.setCurrentText(settings.get("video_format"))
             opt_row.addWidget(self._fmt_combo)
             layout.addLayout(opt_row)
 
             audio_langs = get_available_audio_languages(self._item.video_info)
             if audio_langs:
-                lang_row = QHBoxLayout()
+                lang_row = make_hbox()
                 lang_row.addWidget(make_label("Audio language:"))
-                self._lang_combo = QComboBox()
+                self._lang_combo = make_combo()
                 self._lang_combo.addItem("Auto (Settings priority)", "")
                 for code in audio_langs:
                     self._lang_combo.addItem(code, code)
@@ -192,29 +199,30 @@ class _VideoContent(_FloatContent):
                 lang_row.addStretch()
                 layout.addLayout(lang_row)
 
-            clip_row = QHBoxLayout()
+            clip_row = make_hbox()
             clip_row.addWidget(make_label("Clip start:"))
-            self._clip_start_edit = QLineEdit(); self._clip_start_edit.setPlaceholderText("0:00")
-            self._clip_start_edit.setFixedWidth(70)
+            self._clip_start_edit = make_line_edit(); self._clip_start_edit.setPlaceholderText("0:00")
+            self._clip_start_edit.setFixedWidth(D("compact_field_width"))
             clip_row.addWidget(self._clip_start_edit)
             clip_row.addWidget(make_label("end:"))
-            self._clip_end_edit = QLineEdit(); self._clip_end_edit.setPlaceholderText("(end)")
-            self._clip_end_edit.setFixedWidth(70)
+            self._clip_end_edit = make_line_edit(); self._clip_end_edit.setPlaceholderText("(end)")
+            self._clip_end_edit.setFixedWidth(D("compact_field_width"))
             clip_row.addWidget(self._clip_end_edit)
             clip_row.addStretch()
             layout.addLayout(clip_row)
 
-            type_row = QHBoxLayout(); type_row.addWidget(make_label("Type:"))
+            type_row = make_hbox(); type_row.addWidget(make_label("Type:"))
             self._type_bg = QButtonGroup(self)
             for i, label in enumerate(["Video", "Audio"]):
                 rb = QRadioButton(label); rb.setChecked(i == 0)
+                rb.setFixedHeight(D("control_height"))
                 self._type_bg.addButton(rb, i); type_row.addWidget(rb)
             type_row.addStretch(); layout.addLayout(type_row)
             self._type_bg.idToggled.connect(self._on_type_toggle)
 
             custom_dl_btn = make_btn("Download with these options", "btn_primary",
                                      callback=self._dl_custom)
-            custom_dl_btn.setFixedHeight(38); layout.addWidget(custom_dl_btn)
+            custom_dl_btn.setMinimumHeight(D("control_height")); layout.addWidget(custom_dl_btn)
 
     def _on_type_toggle(self, id_: int, checked: bool):
         if not checked or self._q_combo is None: return
@@ -284,26 +292,28 @@ class _VideoContent(_FloatContent):
 
 
 class _DownloadsContent(_FloatContent):
+    close_requested = Signal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self._build()
         download_manager.updated.connect(self.refresh)
 
     def _build(self):
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(8)
+        layout = make_vbox(self)
+        layout.setContentsMargins(D("page_margin"), D("page_margin"), D("page_margin"), D("page_margin"))
+        layout.setSpacing(D("space_8"))
 
         header = QFrame()
         header.setObjectName("quick_header")
-        hdr = QHBoxLayout(header)
-        hdr.addWidget(make_label("⬇ DOWNLOADS IN PROGRESS", bold=True, size=11, color=T("accent")))
+        hdr = make_hbox(header)
+        hdr.addWidget(make_label("DOWNLOADS IN PROGRESS", "caption", bold=True, color=T("accent")))
         hdr.addStretch()
         close_btn = make_btn(
-            "✕", "btn_icon",
-            callback=lambda _checked=False: self.parent()._switch_to_mini(),
+            "", "btn_icon", icon="x",
+            callback=lambda _checked=False: self.close_requested.emit(),
         )
-        close_btn.setFixedSize(24, 24)
+        close_btn.setFixedSize(D("icon_button_size"), D("icon_button_size"))
         hdr.addWidget(close_btn)
         layout.addWidget(header)
 
@@ -312,8 +322,8 @@ class _DownloadsContent(_FloatContent):
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.content = QWidget()
-        self.content_layout = QVBoxLayout(self.content)
-        self.content_layout.setSpacing(6)
+        self.content_layout = make_vbox(self.content)
+        self.content_layout.setSpacing(D("card_gap"))
         self.content_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.scroll.setWidget(self.content)
         layout.addWidget(self.scroll)
@@ -321,7 +331,7 @@ class _DownloadsContent(_FloatContent):
         self.refresh()
 
     def refresh(self):
-        while self.content_layout.count():
+        while isinstance(self.content_layout.count(), int) and self.content_layout.count() > 0:
             item = self.content_layout.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
@@ -338,36 +348,36 @@ class _DownloadsContent(_FloatContent):
     def _make_card(self, dl: DLItem) -> QFrame:
         card = QFrame()
         card.setObjectName("card")
-        layout = QVBoxLayout(card)
-        layout.setContentsMargins(10, 8, 10, 8)
-        layout.setSpacing(4)
+        layout = make_vbox(card)
+        layout.setContentsMargins(D("card_padding"), D("card_padding"), D("card_padding"), D("card_padding"))
+        layout.setSpacing(D("space_4"))
 
-        title_lbl = make_label(dl.title[:40] + ("…" if len(dl.title) > 40 else ""), bold=True)
+        title_lbl = make_label(dl.title, bold=True)
         layout.addWidget(title_lbl)
 
         if dl.status == "downloading":
             pb = QProgressBar()
             pb.setValue(int(dl.progress))
-            pb.setFixedHeight(4)
+            pb.setFixedHeight(D("space_8"))
             layout.addWidget(pb)
-            info = QHBoxLayout()
+            info = make_hbox()
             info.addWidget(make_label(f"{dl.progress:.1f}%", color=T("text1")))
             if dl.speed:
                 info.addWidget(make_label(dl.speed, color=T("info")))
             if dl.eta:
                 info.addWidget(make_label(f"ETA {dl.eta}", color=T("text2")))
             info.addStretch()
-            pause_btn = make_btn("⏸", "btn_icon", callback=lambda: download_manager.pause(dl.id))
-            pause_btn.setFixedSize(22, 22)
+            pause_btn = make_btn("", "btn_icon", icon="pause", callback=lambda: download_manager.pause(dl.id))
+            pause_btn.setFixedSize(D("icon_button_size"), D("icon_button_size"))
             info.addWidget(pause_btn)
-            cancel_btn = make_btn("✕", "btn_icon", callback=lambda: download_manager.cancel(dl.id))
-            cancel_btn.setFixedSize(22, 22)
+            cancel_btn = make_btn("", "btn_icon", icon="x", callback=lambda: download_manager.cancel(dl.id))
+            cancel_btn.setFixedSize(D("icon_button_size"), D("icon_button_size"))
             info.addWidget(cancel_btn)
             layout.addLayout(info)
         elif dl.status == "processing":
-            layout.addWidget(make_label("⟳ Post-processing...", color=T("warning")))
+            layout.addWidget(make_label("Post-processing...", color=T("warning")))
             cancel_btn = make_btn("Cancel", "btn_secondary", callback=lambda: download_manager.cancel(dl.id))
-            cancel_btn.setFixedHeight(28)
+            cancel_btn.setMinimumHeight(D("control_height"))
             layout.addWidget(cancel_btn)
         else:
             layout.addWidget(make_label(dl.status.replace("_", " ").upper(), color=T("text2")))
@@ -384,6 +394,7 @@ class FloatWindow(QWidget):
             | Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint,
         )
+        self.setObjectName("float_win")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAcceptDrops(True)
@@ -399,6 +410,7 @@ class FloatWindow(QWidget):
         self._auto_download_requested: set[str] = set()
         self._current_link: Optional[LinkItem] = None
         self._content_widget: Optional[QWidget] = None
+        self._content_scroll: Optional[QScrollArea] = None
         self._mode = "mini"
         self._current_category: Optional[str] = None
         self._batch_primary: Optional[LinkItem] = None
@@ -407,8 +419,8 @@ class FloatWindow(QWidget):
         self._toast_window = None
         self._toast_timer = None
 
-        self._root_layout = QVBoxLayout(self)
-        self._root_layout.setContentsMargins(4, 4, 4, 4)
+        self._root_layout = make_vbox(self)
+        self._root_layout.setContentsMargins(0, 0, 0, 0)
         self._root_layout.setSpacing(0)
 
         self._show_video_signal.connect(self._do_show_video,
@@ -420,7 +432,7 @@ class FloatWindow(QWidget):
         QApplication.clipboard().dataChanged.connect(self._on_clipboard_changed)
         self._clipboard_timer = QTimer(self)
         self._clipboard_timer.timeout.connect(self._on_clipboard_changed)
-        self._clipboard_timer.start(800)
+        self._clipboard_timer.start(D("clipboard_poll_interval"))
 
         link_queue.updated.connect(self._on_queue_update,
                                    Qt.ConnectionType.QueuedConnection)
@@ -429,11 +441,21 @@ class FloatWindow(QWidget):
 
         self._switch_to_mini()
 
-        screen = QApplication.primaryScreen().availableGeometry()
-        self.move(
-            screen.center().x() - self.sizeHint().width() // 2,
-            screen.top() + 60,
-        )
+        primary_screen = QApplication.primaryScreen()
+        screen = primary_screen.availableGeometry() if primary_screen is not None else None
+        if screen is None:
+            self.move(D("space_48"), D("space_48"))
+            return
+        center_x = screen.center().x()
+        screen_top = screen.top()
+        hint_width = self.sizeHint().width()
+        if not isinstance(center_x, int):
+            center_x = 0
+        if not isinstance(screen_top, int):
+            screen_top = 0
+        if not isinstance(hint_width, int):
+            hint_width = D("float_width")
+        self.move(center_x - hint_width // 2, screen_top + D("space_48"))
 
     def dragEnterEvent(self, event: QDragEnterEvent):
         if event.mimeData().hasText() or event.mimeData().hasUrls():
@@ -467,40 +489,92 @@ class FloatWindow(QWidget):
             return
         active = download_manager.stats()["active"]
         if active > 0:
-            self._content_widget._set_status(f"⬇️ {active} téléchargement(s) en cours", T("info"))
+            self._content_widget._set_status(f"{active} download(s) in progress", T("info"))
         else:
             self._content_widget._set_status("", T("text2"))
 
     def _resize_to_content(self):
+        """Size to the content without trapping the window at fixed dimensions."""
         self.adjustSize()
-        hint = self.sizeHint()
+        content = self._content_widget
+        hint = content.sizeHint() if content is not None else self.sizeHint()
         panel_width = {
-            "mini": 420, "category": 420, "options": 450, "batch": 430,
-        }.get(self._mode)
-        if panel_width is None:
-            self.setFixedSize(hint)
-        else:
-            self.setFixedSize(panel_width, hint.height())
+            "mini": D("float_width"),
+            "category": D("float_width"),
+            "options": D("float_options_width"),
+            "batch": D("float_batch_width"),
+        }.get(self._mode, hint.width())
+        screen = QApplication.primaryScreen()
+        available = screen.availableGeometry() if screen is not None else None
+        available_width = available.width() if available is not None else 0
+        available_height = available.height() if available is not None else 0
+        if not isinstance(available_width, int):
+            available_width = 0
+        if not isinstance(available_height, int):
+            available_height = 0
+        max_width = (
+            min(D("float_max_width"), available_width - D("space_48"))
+            if available_width else D("float_max_width")
+        )
+        max_height = (
+            min(D("float_max_height"), available_height - D("space_48"))
+            if available_height else D("float_max_height")
+        )
+        max_width = max(D("float_min_width"), max_width)
+        max_height = max(D("float_min_height"), max_height)
+        if not isinstance(panel_width, (int, float)):
+            panel_width = D("float_width")
+        hint_height = hint.height()
+        if not isinstance(hint_height, (int, float)):
+            hint_height = D("float_min_height")
+        self.setMinimumSize(
+            min(D("float_min_width"), max_width),
+            min(D("float_min_height"), max_height),
+        )
+        self.setMaximumSize(max_width, max_height)
+        width = min(max(D("float_min_width"), panel_width), max_width)
+        height = min(max(D("float_min_height"), hint_height), max_height)
+        self.resize(width, height)
 
     def _replace_content(self, new_widget: QWidget):
-        if self._content_widget is not None:
+        previous_scroll = getattr(self, "_content_scroll", None)
+        if previous_scroll is not None:
+            self._root_layout.removeWidget(previous_scroll)
+            previous_scroll.hide()
+            previous_scroll.deleteLater()
+        elif self._content_widget is not None:
             self._root_layout.removeWidget(self._content_widget)
             self._content_widget.hide()
             self._content_widget.deleteLater()
-            self._content_widget = None
+        self._content_scroll = None
         self._content_widget = new_widget
-        self._root_layout.addWidget(new_widget)
-        for header in new_widget.findChildren(QFrame):
+
+        # Options can be taller than a small screen.  Keep the panel itself
+        # resizable and let this scroll area handle overflow instead of
+        # clipping controls or forcing a fixed-size native window.
+        scroll = QScrollArea()
+        scroll.setObjectName("float_content_scroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setWidget(new_widget)
+        self._content_scroll = scroll
+        self._root_layout.addWidget(scroll)
+        headers = new_widget.findChildren(QFrame)
+        if not isinstance(headers, (list, tuple)):
+            headers = []
+        for header in headers:
             if header.objectName() != "quick_header":
                 continue
-            for widget in [header, *header.findChildren(QWidget)]:
+            children = header.findChildren(QWidget)
+            if not isinstance(children, (list, tuple)):
+                children = []
+            for widget in [header, *children]:
                 if isinstance(widget, QPushButton):
                     continue
                 widget.setProperty("_quick_drag_handle", True)
                 widget.installEventFilter(self)
         new_widget.show()
-        self.setMinimumSize(0, 0)
-        self.setMaximumSize(16777215, 16777215)
         self._resize_to_content()
 
     def _switch_to_mini(self):
@@ -526,6 +600,7 @@ class FloatWindow(QWidget):
         self._batch_primary = None
         self._batch_config = {}
         panel = _DownloadsContent(self)
+        panel.close_requested.connect(self._switch_to_mini)
         self._replace_content(panel)
 
     def _do_show_video(self, item: LinkItem):
@@ -703,7 +778,7 @@ class FloatWindow(QWidget):
             if self._mode == "mini" and self._current_link is None:
                 self._show_video_signal.emit(available[0])
 
-        QTimer.singleShot(50, show_next)
+        QTimer.singleShot(D("next_item_delay"), show_next)
 
     @staticmethod
     def _freeze_config(config: dict) -> dict:
@@ -732,7 +807,7 @@ class FloatWindow(QWidget):
         if remove_from_queue:
             link_queue.remove(item.video_id)
         if notify:
-            self._toast(f"↓  {title[:32]}")
+            self._toast(title)
         return dl
 
     def _on_download_requested(self, config: dict):
@@ -799,7 +874,7 @@ class FloatWindow(QWidget):
             self._enqueue_link(item, config, notify=False)
             count += 1
         self._clear_batch()
-        self._toast(f"↓  {count} download(s) added")
+        self._toast(f"{count} download(s) added")
         if link_queue.get_available():
             self._show_category("available")
         else:
@@ -895,7 +970,7 @@ class FloatWindow(QWidget):
                 return
             link_queue.remove(item.video_id)
             self._current_link = None
-            self._toast(f"↓  {count} Pinterest pin(s) added")
+            self._toast(f"{count} Pinterest pin(s) added")
             self._switch_to_mini()
             return
         if len(selected) == len(entries) and not is_instagram_url(item.url):
@@ -929,7 +1004,7 @@ class FloatWindow(QWidget):
                 return
             link_queue.remove(item.video_id)
         self._current_link = None
-        self._toast(f"↓  {count} download(s) added")
+        self._toast(f"{count} download(s) added")
         self._switch_to_mini()
 
     def _show_main_app(self):
@@ -959,18 +1034,20 @@ class FloatWindow(QWidget):
             Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint,
         )
-        toast.setObjectName("float_win")
-        toast.setFixedSize(260, 38)
-        layout = QHBoxLayout(toast)
-        layout.setContentsMargins(10, 6, 10, 6)
-        label = make_label(text, bold=True, color="white")
-        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(label)
-        toast.setStyleSheet(f"background:{color or T('success')}; border-radius:7px;")
+        toast.setObjectName("toast")
+        toast.setFixedWidth(D("toast_width"))
+        toast.setMinimumHeight(D("toast_height"))
+        layout = make_hbox(toast)
+        layout.setContentsMargins(D("space_12"), D("label_field_gap"), D("space_12"), D("label_field_gap"))
+        toast_color = color or T("success")
+        message = make_status_message(text, toast_color)
+        layout.addWidget(message, 1)
+        set_color(toast, toast_color)
+        toast.adjustSize()
         geometry = self.frameGeometry()
         toast.move(
             geometry.x() + (geometry.width() - toast.width()) // 2,
-            geometry.y() + geometry.height() + 6,
+            geometry.y() + geometry.height() + D("space_4"),
         )
         self._toast_window = toast
         self._toast_timer = QTimer(self)
@@ -979,13 +1056,13 @@ class FloatWindow(QWidget):
             lambda current=toast: self._dismiss_toast(current)
         )
         toast.show()
-        self._toast_timer.start(1800)
+        self._toast_timer.start(D("toast_duration"))
 
     def showEvent(self, event):
         super().showEvent(event)
         timer = getattr(self, "_clipboard_timer", None)
         if timer is not None and not timer.isActive():
-            timer.start(800)
+            timer.start(D("clipboard_poll_interval"))
 
     def closeEvent(self, event):
         if self._toast_window is not None:
@@ -1066,13 +1143,15 @@ class FloatWindow(QWidget):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        _themes.CURRENT_THEME = settings.get("theme", "obsidian")
+        _themes.CURRENT_THEME = settings.get("theme", "glass")
         self.setWindowTitle("YouTube Downloader Pro")
-        self.setMinimumSize(880, 600)
-        self.resize(1080, 700)
+        self._window_settings = QSettings("YTDLPro", "YouTube Downloader Pro")
+        self.setMinimumSize(D("window_min_width"), D("window_min_height"))
+        self.resize(D("window_width"), D("window_height"))
         self.setAcceptDrops(True)
         self._apply_theme(_themes.CURRENT_THEME)
         self._build()
+        self._restore_window_geometry()
 
         self._float_win = FloatWindow(self)
         self._float_win.show()
@@ -1086,8 +1165,103 @@ class MainWindow(QMainWindow):
         download_manager.download_completed.connect(self._on_download_completed)
 
         link_queue.updated.connect(self._update_sidebar_status)
+
         download_manager.updated.connect(self._update_sidebar_status)
         self._update_sidebar_status()
+
+    def _restore_window_geometry(self):
+        """Restore the last window geometry, or center the compact default."""
+        restored = False
+        geometry = self._window_settings.value("window/geometry")
+        size = self._window_settings.value("window/size")
+        position = self._window_settings.value("window/position")
+        if geometry:
+            try:
+                restored = bool(self.restoreGeometry(geometry))
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                restored = False
+
+        if restored:
+            # saveGeometry()/restoreGeometry() include the native frame on
+            # some platforms.  Reapply the explicit logical values so the
+            # saved QPoint is not shifted by the frame width (notably at 125%
+            # DPI).  Never overwrite a maximized or full-screen state.
+            if not self.isMaximized() and not self.isFullScreen():
+                try:
+                    if size is not None:
+                        self.resize(size)
+                except (AttributeError, RuntimeError, TypeError, ValueError):
+                    pass
+                try:
+                    if position is not None:
+                        self.move(position)
+                except (AttributeError, RuntimeError, TypeError, ValueError):
+                    pass
+        else:
+            size_restored = False
+            position_restored = False
+            try:
+                if size is not None:
+                    self.resize(size)
+                    size_restored = True
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                pass
+            try:
+                if position is not None:
+                    self.move(position)
+                    position_restored = True
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                pass
+            if not size_restored and not position_restored:
+                self.resize(D("window_width"), D("window_height"))
+            if not position_restored:
+                self._center_window()
+        self._constrain_window_to_screen()
+
+    def _window_screen(self):
+        """Return the screen containing the window, with a safe fallback."""
+        try:
+            screen = QApplication.screenAt(self.frameGeometry().center())
+            if screen is not None:
+                return screen
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            pass
+        try:
+            return QApplication.primaryScreen()
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            return None
+
+    def _center_window(self):
+        screen = self._window_screen()
+        available = screen.availableGeometry() if screen is not None else None
+        if available is None:
+            return
+        x = available.x() + (available.width() - self.width()) // 2
+        y = available.y() + (available.height() - self.height()) // 2
+        self.move(x, y)
+
+    def _constrain_window_to_screen(self):
+        try:
+            screen = self._window_screen()
+            available = screen.availableGeometry() if screen is not None else None
+            if available is None:
+                return
+            max_x = available.x() + max(0, available.width() - self.width())
+            max_y = available.y() + max(0, available.height() - self.height())
+            x = max(available.x(), min(self.x(), max_x))
+            y = max(available.y(), min(self.y(), max_y))
+            self.move(x, y)
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            pass
+
+    def _save_window_geometry(self):
+        try:
+            self._window_settings.setValue("window/geometry", self.saveGeometry())
+            self._window_settings.setValue("window/size", self.size())
+            self._window_settings.setValue("window/position", self.pos())
+            self._window_settings.sync()
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            pass
 
     def dragEnterEvent(self, event: QDragEnterEvent):
         if event.mimeData().hasText() or event.mimeData().hasUrls():
@@ -1111,59 +1285,103 @@ class MainWindow(QMainWindow):
     def _on_download_completed(self, title: str, path: str):
         if settings.get("notify_on_complete") and hasattr(self, "_tray"):
             self._tray.showMessage("Download Complete", title[:80],
-                                   QSystemTrayIcon.MessageIcon.Information, 4000)
+                                   QSystemTrayIcon.MessageIcon.Information, D("tray_notification_duration"))
         if settings.get("open_folder_after") and path:
             folder = Path(path).parent if Path(path).is_file() else Path(path)
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
     def _apply_theme(self, theme_key: str):
         _themes.CURRENT_THEME = theme_key
-        QApplication.instance().setStyleSheet(build_stylesheet(theme_key))
+        family = load_inter_font()
+        app = QApplication.instance()
+        font = app.font()
+        font.setFamily(family)
+        font.setPixelSize(D("font_size_body"))
+        app.setFont(font)
+        app.setStyleSheet(build_stylesheet(theme_key, family))
+        refresh_theme_icons()
+        tray = getattr(self, "_tray", None)
+        if tray is not None:
+            refresh_icon(tray)
 
     def _build(self):
         central = QWidget()
         self.setCentralWidget(central)
-        outer_v = QVBoxLayout(central)
+        outer_v = make_vbox(central)
         outer_v.setContentsMargins(0, 0, 0, 0)
         outer_v.setSpacing(0)
 
-        self._banner_container = QVBoxLayout()
+        self._banner_container = make_vbox()
         self._banner_container.setContentsMargins(0, 0, 0, 0)
         self._banner_container.setSpacing(0)
         outer_v.addLayout(self._banner_container)
         self._build_dependency_banners()
 
-        root = QHBoxLayout()
+        topbar = QFrame()
+        topbar.setObjectName("topbar")
+        topbar.setFixedHeight(D("topbar_height"))
+        top_layout = make_hbox(
+            topbar,
+            margins=("page_margin", "space_8", "page_margin", "space_8"),
+            spacing="space_8",
+        )
+        top_layout.addWidget(make_label(
+            "YouTube Downloader Pro", "section_title", word_wrap=False,
+        ))
+        top_layout.addStretch()
+        plus_btn = make_btn("Plus", "btn_secondary")
+        plus_btn.setToolTip("Batch import and Instagram profile")
+        plus_btn.clicked.connect(
+            lambda _checked=False, button=plus_btn: self._show_plus_menu(button)
+        )
+        self._plus_button = plus_btn
+        top_layout.addWidget(plus_btn)
+        self._sidebar_collapse_button = None
+        outer_v.addWidget(topbar)
+
+        root = make_hbox()
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
         outer_v.addLayout(root)
 
         sidebar = QWidget()
         sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(220)
-        sb_layout = QVBoxLayout(sidebar)
-        sb_layout.setContentsMargins(12, 24, 12, 16)
-        sb_layout.setSpacing(4)
+        sidebar.setFixedWidth(D("sidebar_width"))
+        self._sidebar = sidebar
+        self._sidebar_collapsed = True
+        sidebar.setProperty("collapsed", True)
+        sb_layout = make_vbox(sidebar)
+        sb_layout.setContentsMargins(D("space_8"), D("space_8"), D("space_8"), D("space_8"))
+        sb_layout.setSpacing(D("space_8"))
 
         logo_frame = QFrame()
-        ll = QVBoxLayout(logo_frame)
-        ll.setContentsMargins(8, 0, 0, 0)
-        ll.setSpacing(2)
-        ll.addWidget(make_label("📺 YouTube", "logo_title"))
-        ll.addWidget(make_label("DOWNLOADER PRO", "logo_sub"))
+        logo_frame.setToolTip("YouTube Downloader Pro")
+        ll = make_vbox(logo_frame, margins=0, spacing=0)
+        logo_icon = make_icon("download", D("icon_medium"))
+        logo_icon.setToolTip("YouTube Downloader Pro")
+        ll.addWidget(logo_icon)
         sb_layout.addWidget(logo_frame)
-        sb_layout.addSpacing(20)
 
         nav_items = [
-            ("start",    "➕", "Start Download",   "Ctrl+1"),
-            ("pending",  "⏳", "Pending Links",     "Ctrl+2"),
-            ("queue",    "⬇️", "Download Queue",    "Ctrl+3"),
-            ("history",  "📜", "History",           "Ctrl+4"),
-            ("settings", "⚙️", "Settings",          "Ctrl+5"),
+            ("start",    "plus", "Download", "Ctrl+1"),
+            ("pending",  "list", "Pending",  "Ctrl+2"),
+            ("queue",    "download", "Queue", "Ctrl+3"),
+            ("history",  "history", "History", "Ctrl+4"),
+            ("settings", "settings", "Settings", "Ctrl+5"),
         ]
+        self._nav_items = nav_items
+        self._nav_icons = {pid: icon for pid, icon, _label, _shortcut in nav_items}
+        self._nav_labels = {pid: label for pid, _icon, label, _shortcut in nav_items}
 
         self._nav_btns = {}
         self._stack = QStackedWidget()
+        # A stacked widget otherwise takes the largest minimum size of all
+        # five pages, even when only Start is visible.  Let the compact shell
+        # shrink and let each page's scrolling area handle overflow.
+        self._stack.setMinimumSize(0, 0)
+        self._stack.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored,
+        )
 
         settings_page = SettingsPage(on_theme_change=self._on_theme_change)
         self._pages = {
@@ -1175,72 +1393,61 @@ class MainWindow(QMainWindow):
         }
         self._pages["start"].open_float_requested.connect(self._open_float_window)
         for page in self._pages.values():
+            page.setMinimumSize(0, 0)
+            page.setSizePolicy(
+                QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored,
+            )
             self._stack.addWidget(page)
 
         for pid, icon, label, shortcut in nav_items:
-            btn = QPushButton(f"  {icon}  {label}")
-            btn.setObjectName("nav_btn")
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setFixedHeight(42)
-            btn.setToolTip(f"Navigate ({shortcut})")
-            btn.clicked.connect(lambda _, p=pid: self._navigate(p))
+            btn = make_btn(
+                "",
+                "nav_btn",
+                callback=lambda _checked=False, p=pid: self._navigate(p),
+                icon=icon,
+            )
+            btn.setFixedSize(D("icon_button_size"), D("control_height"))
+            btn.setToolTip(f"{label} ({shortcut})")
+            btn.setProperty("collapsed", True)
             sb_layout.addWidget(btn)
             self._nav_btns[pid] = btn
 
         sb_layout.addStretch()
-        sb_layout.addWidget(sep())
 
-        self.link_status = make_label("Links: –", color=T("text3"))
-        self.link_status.setWordWrap(True)
-        self.dl_status = make_label("Downloads: Ready", color=T("text3"))
-        self.dl_status.setWordWrap(True)
-        sb_layout.addWidget(self.link_status)
-        sb_layout.addSpacing(4)
-        sb_layout.addWidget(self.dl_status)
-        sb_layout.addSpacing(10)
+        # Keep the status models for tooltips and background updates, but do
+        # not spend horizontal space on text in the icon rail.
+        self.link_status = make_label("", color=T("text3"))
+        self.link_status.hide()
+        self.dl_status = make_label("", color=T("text3"))
+        self.dl_status.hide()
 
-        float_btn = make_btn("🪟  Float Window", "btn_secondary", callback=self._toggle_float)
-        float_btn.setFixedHeight(36)
-        sb_layout.addWidget(float_btn)
-
-        health_btn = make_btn(
-            "✓  Health Check", "btn_secondary",
-            callback=lambda _checked=False: self._show_health_check(),)
-        health_btn.setFixedHeight(36)
-        sb_layout.addWidget(health_btn)
-
-        help_btn = make_btn("❓  Keyboard Shortcuts", "btn_secondary",
-                            callback=self._show_shortcuts)
-        help_btn.setFixedHeight(36)
-        sb_layout.addWidget(help_btn)
-
-        sb_layout.addSpacing(6)
-        exit_btn = make_btn("🚪  Exit", "btn_danger", callback=self._on_exit)
-        exit_btn.setFixedHeight(36)
-        sb_layout.addWidget(exit_btn)
+        more_btn = make_btn("", "btn_icon", icon="more-horizontal")
+        more_btn.setFixedSize(D("icon_button_size"), D("control_height"))
+        more_btn.setToolTip("More actions")
+        more_btn.clicked.connect(
+            lambda _checked=False, button=more_btn: self._show_more_menu(button)
+        )
+        sb_layout.addWidget(more_btn)
+        self._sidebar_aux_widgets = []
 
         root.addWidget(sidebar)
-        root.addWidget(self._stack)
+        root.addWidget(self._stack, 1)
         self._navigate("start")
 
     def _build_dependency_banners(self):
         if not check_ffmpeg():
             self._banner_container.addWidget(self._make_banner(
-                "⚠ FFmpeg not found — merging, MP3 conversion and thumbnail embedding will fail. "
+                "FFmpeg not found — merging, MP3 conversion and thumbnail embedding will fail. "
                 "Install it and add it to your PATH.", T("error")))
         if not check_deno():
             self._banner_container.addWidget(self._make_banner(
-                "⚠ Deno runtime not found — some YouTube downloads may fail. "
+                "Deno runtime not found — some YouTube downloads may fail. "
                 f"Install with: {install_hint_deno()}", T("warning")))
 
     def _make_banner(self, text: str, color: str) -> QWidget:
-        banner = QLabel(text)
-        banner.setWordWrap(True)
-        banner.setStyleSheet(
-            f"background:{color}22; color:{color}; padding:8px 14px; "
-            f"border-bottom: 1px solid {color}55; font-weight:600;"
+        return make_status_message(
+            text, color, object_name="banner",
         )
-        return banner
 
     def _setup_shortcuts(self):
         page_ids = ["start", "pending", "queue", "history", "settings"]
@@ -1284,6 +1491,28 @@ class MainWindow(QMainWindow):
         ) == QMessageBox.StandardButton.Yes:
             download_manager.cancel_all()
 
+    def _show_more_menu(self, button):
+        menu = QMenu(self)
+        menu.addAction("Float Window", self._toggle_float)
+        menu.addAction("Health Check", self._show_health_check)
+        menu.addAction("Keyboard Shortcuts", self._show_shortcuts)
+        menu.addSeparator()
+        menu.addAction("Exit", self._on_exit)
+        menu.exec(button.mapToGlobal(QPoint(0, button.height())))
+
+    def _show_plus_menu(self, button):
+        menu = QMenu(self)
+        start_page = self._pages["start"]
+        batch_action = menu.addAction("Batch import")
+        batch_action.triggered.connect(
+            lambda: start_page.show_batch_import_dialog()
+        )
+        profile_action = menu.addAction("Instagram profile")
+        profile_action.triggered.connect(
+            lambda: start_page._download_profile()
+        )
+        menu.exec(button.mapToGlobal(QPoint(0, button.height())))
+
     def _show_shortcuts(self):
         overlay = ShortcutOverlay(self)
         overlay.exec()
@@ -1305,28 +1534,43 @@ class MainWindow(QMainWindow):
     def _on_theme_change(self, theme_key: str):
         self._apply_theme(theme_key)
 
+    def _toggle_sidebar(self, _checked=False):
+        """Keep the compact icon rail; there is no expanded text mode."""
+        self._sidebar_collapsed = True
+        self._sidebar.setFixedWidth(D("sidebar_width"))
+        self._sidebar.setProperty("collapsed", True)
+        self._sidebar.style().unpolish(self._sidebar)
+        self._sidebar.style().polish(self._sidebar)
+        for pid, button in self._nav_btns.items():
+            button.setProperty("collapsed", True)
+            button.style().unpolish(button)
+            button.style().polish(button)
+        self._update_sidebar_status()
+
     def _update_sidebar_status(self):
         try:
             lc = link_queue.counts()
             if lc["pending"] > 0:
                 self.link_status.setText(f"Links: {lc['pending']} fetching, {lc['available']} ready")
-                self.link_status.setStyleSheet(f"color: {T('warning')};")
+                set_color(self.link_status, T('warning'))
             elif lc["available"] > 0:
                 self.link_status.setText(f"Links: {lc['available']} ready")
-                self.link_status.setStyleSheet(f"color: {T('success')};")
+                set_color(self.link_status, T('success'))
             else:
                 self.link_status.setText("Links: None")
-                self.link_status.setStyleSheet(f"color: {T('text3')};")
+                set_color(self.link_status, T('text3'))
 
             av = lc["available"]
-            nav_text = "  ⏳  Pending Links" + (f" ({av})" if av else "")
-            self._nav_btns["pending"].setText(nav_text)
+            nav_text = self._nav_labels["pending"] + (f" ({av})" if av else "")
+            self._nav_btns["pending"].setToolTip(f"{nav_text} (Ctrl+2)")
+            if not getattr(self, "_sidebar_collapsed", True):
+                self._nav_btns["pending"].setText(nav_text)
 
             ds = download_manager.stats()
             if ds["active"] > 0:
                 self.dl_status.setText(f"Downloads: {ds['active']} active")
-                self.dl_status.setStyleSheet(f"color: {T('accent')};")
-                nav_text = f"  ⬇️  Download Queue ({ds['active']})"
+                set_color(self.dl_status, T('accent'))
+                nav_text = f"{self._nav_labels['queue']} ({ds['active']})"
             elif ds["pending"] > 0 or ds["paused"] > 0:
                 states = []
                 if ds["pending"]:
@@ -1334,13 +1578,15 @@ class MainWindow(QMainWindow):
                 if ds["paused"]:
                     states.append(f"{ds['paused']} paused")
                 self.dl_status.setText("Downloads: " + ", ".join(states))
-                self.dl_status.setStyleSheet(f"color: {T('warning')};")
-                nav_text = f"  ⬇️  Download Queue ({ds['pending'] + ds['paused']})"
+                set_color(self.dl_status, T('warning'))
+                nav_text = f"{self._nav_labels['queue']} ({ds['pending'] + ds['paused']})"
             else:
                 self.dl_status.setText("Downloads: Ready")
-                self.dl_status.setStyleSheet(f"color: {T('success')};")
-                nav_text = "  ⬇️  Download Queue"
-            self._nav_btns["queue"].setText(nav_text)
+                set_color(self.dl_status, T('success'))
+                nav_text = self._nav_labels["queue"]
+            self._nav_btns["queue"].setToolTip(f"{nav_text} (Ctrl+3)")
+            if not getattr(self, "_sidebar_collapsed", True):
+                self._nav_btns["queue"].setText(nav_text)
         except Exception:
             pass
 
@@ -1377,15 +1623,7 @@ class MainWindow(QMainWindow):
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
         self._tray = QSystemTrayIcon(self)
-        pix = QPixmap(32, 32); pix.fill(Qt.GlobalColor.transparent)
-        p   = QPainter(pix)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setBrush(QBrush(QColor(T("accent")))); p.setPen(Qt.PenStyle.NoPen)
-        p.drawEllipse(2, 2, 28, 28)
-        p.setPen(QPen(QColor("white"), 2))
-        p.drawText(QRect(0, 0, 32, 32), Qt.AlignmentFlag.AlignCenter, "▶")
-        p.end()
-        self._tray.setIcon(QIcon(pix))
+        set_qicon(self._tray, "download", D("icon_medium"), T("accent"))
         menu = QMenu()
         menu.addAction("Show", self.show)
         menu.addAction("Float Window", self._toggle_float)
@@ -1398,6 +1636,7 @@ class MainWindow(QMainWindow):
         self._tray.show()
 
     def _on_exit(self):
+        self._save_window_geometry()
         st = download_manager.stats()
         total = st["active"] + st["pending"] + st["paused"]
         if total > 0:
@@ -1416,10 +1655,11 @@ class MainWindow(QMainWindow):
         QApplication.quit()
 
     def closeEvent(self, e):
+        self._save_window_geometry()
         e.ignore()
         self.hide()
         if hasattr(self, "_tray"):
             self._tray.showMessage(
                 "YouTube Downloader Pro",
                 "Running in the background — float window stays active.",
-                QSystemTrayIcon.MessageIcon.Information, 3000)
+                QSystemTrayIcon.MessageIcon.Information, D("tray_close_notification_duration"))
