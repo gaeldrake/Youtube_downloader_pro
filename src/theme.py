@@ -98,6 +98,16 @@ LAYOUT: Dict[str, int] = {
     "float_min_height": 240,
     "float_max_width": 560,
     "float_max_height": 900,
+    "float_mini_width": 300,
+    "float_mini_margin": 10,
+    "float_mini_header_height": 28,
+    "float_mini_control_height": 30,
+    "float_mini_counter_height": 24,
+    "float_mini_icon_size": 14,
+    "float_mini_icon_button_size": 24,
+    "float_mini_title_size": 11,
+    "float_mini_text_size": 12,
+    "float_mini_counter_text_size": 11,
     "control_height": 32,
     "control_padding_x": 12,
     "table_row_height": 48,
@@ -409,6 +419,18 @@ QFrame { background: transparent; border: none; }
 #quick_header {
     background: transparent;
     border-bottom: ${border_width}px solid $border;
+}
+/* The mini floating window has its own compact typography.  These rules
+ * survive application-wide theme changes without shrinking other panels. */
+#float_win #quick_header[compact_float="true"] #quick_header_title {
+    font-size: ${float_mini_title_size}px;
+}
+#float_win #url_bar[compact_float="true"],
+#float_win #auto_download_button[compact_float="true"] {
+    font-size: ${float_mini_text_size}px;
+}
+#float_win #status_tab[compact_float="true"] {
+    font-size: ${float_mini_counter_text_size}px;
 }
 #page_title, #logo_title {
     font-size: ${font_size_title}px;

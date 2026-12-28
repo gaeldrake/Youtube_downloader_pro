@@ -3,18 +3,19 @@ from typing import Optional
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QFileDialog, QInputDialog, QLineEdit, QMessageBox, QSizePolicy,
+    QFileDialog, QFrame, QInputDialog, QLineEdit, QMessageBox, QSizePolicy,
     QTextEdit, QWidget, QDialog,
 )
 
+from ..download_manager import download_manager
 from ..instagram import download_instagram_profile
 from ..link_queue import link_queue
 from ..settings_history import history, instagram_settings, settings
 from ..theme import D
 from ..themes import T
 from ..components import (
-    make_btn, make_label, make_line_edit,
-    make_status_message, make_hbox, make_vbox, set_color,
+    make_btn, make_elided_label, make_label, make_line_edit,
+    make_status_dot, make_status_message, make_hbox, make_vbox, scroll_area, set_color,
 )
 from ..text_utils import display_error
 
@@ -34,6 +35,9 @@ class StartPage(QWidget):
             self._on_profile_finished, Qt.ConnectionType.QueuedConnection,
         )
         self._build()
+        download_manager.updated.connect(
+            self.refresh, Qt.ConnectionType.QueuedConnection,
+        )
 
     def _build(self):
         outer = make_vbox(
@@ -41,10 +45,8 @@ class StartPage(QWidget):
             margins=("page_margin", "page_margin", "page_margin", "page_margin"),
             spacing="space_8",
         )
-        outer.setAlignment(Qt.AlignmentFlag.AlignTop)
-
-        # The compact Start page is intentionally one row.  The URL editor
-        # takes the flexible space; Add and the three counters keep their
+        # Keep the URL row compact; the recent downloads area below receives
+        # the remaining vertical space.  Add and the counters keep their
         # content-based widths instead of forcing a second row.
         url_row = make_hbox(spacing="space_8")
         self._url_entry = make_line_edit(
@@ -75,6 +77,23 @@ class StartPage(QWidget):
         self.status_lbl.hide()
         outer.addWidget(self.status_lbl)
 
+        self.recent_title = make_label(
+            "Recent downloads", "caption", word_wrap=False,
+        )
+        self.recent_title.setObjectName("recent_downloads_title")
+        self.recent_title.setFixedHeight(D("history_title_height"))
+        outer.addWidget(self.recent_title)
+
+        self.recent_container = QWidget()
+        self.recent_layout = make_vbox(self.recent_container, margins=0, spacing=4)
+        self.recent_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.recent_scroll = scroll_area(self.recent_container)
+        self.recent_scroll.setObjectName("start_scroll")
+        self.recent_scroll.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding,
+        )
+        outer.addWidget(self.recent_scroll, 1)
+
         # These controls are hidden implementation details.  The Plus menu
         # opens dialogs/actions for them without putting them back on Start.
         self.batch_entry = QTextEdit(self)
@@ -86,7 +105,7 @@ class StartPage(QWidget):
         )
         self._profile_button.hide()
 
-        self._refresh_stats()
+        self.refresh()
 
     def show_batch_import_dialog(self):
         """Open batch import in a dialog, keeping Start to a single row."""
@@ -169,6 +188,7 @@ class StartPage(QWidget):
                 "duration": "", "final_path": (result or {}).get("output_dir", ""),
                 "error": error,
             })
+            self.refresh_recent()
         except Exception:
             # A history filesystem error must not hide the profile result.
             pass
@@ -276,13 +296,80 @@ class StartPage(QWidget):
 
         QTimer.singleShot(D("status_message_duration_long"), clear_status)
 
+    def refresh(self):
+        """Refresh both the counters and the five most recent downloads."""
+        self._refresh_stats()
+        self.refresh_recent()
+
+    def refresh_recent(self):
+        while isinstance(self.recent_layout.count(), int) and self.recent_layout.count() > 0:
+            item = self.recent_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.hide()
+                try:
+                    widget.setParent(None)
+                except AttributeError:
+                    pass
+                widget.deleteLater()
+
+        entries = (history.get_all() or [])[:5]
+        if not entries:
+            label = make_label(
+                "No downloads yet", "caption", color=T("text2"), word_wrap=False,
+            )
+            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.recent_layout.addWidget(label)
+            return
+        for entry in entries:
+            self.recent_layout.addWidget(self._make_recent_row(entry))
+
+    def _make_recent_row(self, entry: dict) -> QFrame:
+        card = QFrame()
+        card.setObjectName("recent_download_row")
+        card.setProperty("recent_download", True)
+        card.setFixedHeight(40)
+        row = make_hbox(
+            card,
+            margins=("space_8", "space_4", "space_8", "space_4"),
+            spacing="space_8",
+        )
+
+        completed = entry.get("status") == "completed"
+        row.addWidget(make_status_dot(T("success" if completed else "error")))
+        info = QWidget()
+        info_layout = make_vbox(info, margins=0, spacing=0)
+        title_text = str(entry.get("title") or entry.get("url") or "Unknown")
+        title = make_elided_label(title_text, bold=True)
+        title.setFixedHeight(D("history_title_height"))
+        title.setToolTip(title_text)
+        info_layout.addWidget(title)
+
+        status = str(entry.get("status") or "unknown").replace("_", " ").capitalize()
+        timestamp = str(entry.get("timestamp") or "")[:16].replace("T", "  ")
+        meta_text = status + (f"  ·  {timestamp}" if timestamp else "")
+        meta = make_elided_label(
+            meta_text, "caption", color=T("success" if completed else "error"),
+        )
+        meta.setFixedHeight(D("history_meta_height"))
+        info_layout.addWidget(meta)
+        row.addWidget(info, 1)
+        card.setToolTip(title_text)
+        return card
+
     def _refresh_stats(self):
         # Some headless Qt test doubles return a placeholder instead of an
         # integer from count().  Never let that value drive an infinite loop.
         while isinstance(self.stats_row.count(), int) and self.stats_row.count() > 0:
             item = self.stats_row.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+            widget = item.widget()
+            if widget is not None:
+                widget.hide()
+                try:
+                    widget.setParent(None)
+                except AttributeError:
+                    pass
+                widget.deleteLater()
         st = history.stats()
         counters = []
         for label, value, color_key, tooltip in [
