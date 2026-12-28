@@ -3,15 +3,22 @@ from typing import Optional
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLineEdit, QMessageBox,
-    QTextEdit, QVBoxLayout, QWidget,
+    QFileDialog, QInputDialog, QLineEdit, QMessageBox, QSizePolicy,
+    QTextEdit, QWidget, QDialog,
 )
 
 from ..instagram import download_instagram_profile
 from ..link_queue import link_queue
 from ..settings_history import history, instagram_settings, settings
+from ..theme import D
 from ..themes import T
-from ..ui_helpers import make_btn, make_label, pill
+from ..components import (
+    make_btn, make_label, make_line_edit,
+    make_status_message, make_hbox, make_vbox, set_color,
+)
+from ..text_utils import display_error
+
+
 from ..utils import is_instagram_profile_url, validate_url
 
 
@@ -29,101 +36,99 @@ class StartPage(QWidget):
         self._build()
 
     def _build(self):
-        outer = QVBoxLayout(self)
-        outer.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        outer.setContentsMargins(60, 40, 60, 40)
-
-        card = QFrame(); card.setObjectName("card"); card.setFixedWidth(520)
-        c_layout = QVBoxLayout(card)
-        c_layout.setSpacing(16); c_layout.setContentsMargins(32, 32, 32, 32)
-
-        icon_lbl = make_label("▶", size=38, color=T("accent"))
-        icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        c_layout.addWidget(icon_lbl)
-
-        title = make_label("Quick Download", obj_name="page_title")
-        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        c_layout.addWidget(title)
-
-        sub = make_label(
-            "Open the floating download window to quickly paste and download media.\n"
-            "YouTube, Pinterest, Facebook and Instagram media URLs are detected automatically.\n"
-            "You can also paste a link here, drag-and-drop links, or use batch import.",
-            color=T("text2"))
-        sub.setAlignment(Qt.AlignmentFlag.AlignCenter); sub.setWordWrap(True)
-        c_layout.addWidget(sub)
-        open_float_btn = make_btn(
-            "Open Download Window", "btn_primary",
-            callback=lambda _checked=False: self.open_float_requested.emit(),
+        outer = make_vbox(
+            self,
+            margins=("page_margin", "page_margin", "page_margin", "page_margin"),
+            spacing="space_8",
         )
-        open_float_btn.setFixedHeight(44)
-        c_layout.addWidget(open_float_btn)
+        outer.setAlignment(Qt.AlignmentFlag.AlignTop)
+
+        # The compact Start page is intentionally one row.  The URL editor
+        # takes the flexible space; Add and the three counters keep their
+        # content-based widths instead of forcing a second row.
+        url_row = make_hbox(spacing="space_8")
+        self._url_entry = make_line_edit(
+            placeholder="Media URL",
+            object_name="url_bar",
+        )
+        self._url_entry.setMinimumWidth(0)
+        self._url_entry.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed,
+        )
+        self._url_entry.setToolTip("Paste a supported media URL")
+        self._url_entry.returnPressed.connect(self._on_submit)
+        url_row.addWidget(self._url_entry, 1)
+
+        self._add_button = make_btn(
+            "Add", "btn_primary", callback=self._on_submit,
+        )
+        self._add_button.setToolTip("Add link to queue")
+        url_row.addWidget(self._add_button)
+
+        self.stats_row = make_hbox(spacing="space_8")
+        url_row.addLayout(self.stats_row)
+        outer.addLayout(url_row)
+
+        # Status remains available to the existing submit/profile helpers,
+        # but an empty status does not consume vertical space.
+        self.status_lbl = make_status_message(color=T("success"))
+        self.status_lbl.hide()
+        outer.addWidget(self.status_lbl)
+
+        # These controls are hidden implementation details.  The Plus menu
+        # opens dialogs/actions for them without putting them back on Start.
+        self.batch_entry = QTextEdit(self)
+        self.batch_entry.setObjectName("batch_edit")
+        self.batch_entry.hide()
         self._profile_button = make_btn(
-            "Instagram profile…", "btn_secondary",
+            "Instagram profile…", "btn_secondary", parent=self,
             callback=self._download_profile,
         )
-        self._profile_button.setFixedHeight(36)
-        c_layout.addWidget(self._profile_button)
-        c_layout.addSpacing(8)
+        self._profile_button.hide()
 
-        url_row = QHBoxLayout()
-        self._url_entry = QLineEdit()
-        self._url_entry.setObjectName("url_bar")
-        self._url_entry.setPlaceholderText("YouTube, Pinterest, Facebook or Instagram media URL")
-        self._url_entry.setFixedHeight(46)
-        self._url_entry.returnPressed.connect(self._on_submit)
-        url_row.addWidget(self._url_entry)
-
-        add_btn = make_btn("Add", "btn_primary", callback=self._on_submit)
-        add_btn.setFixedHeight(46); add_btn.setFixedWidth(80)
-        url_row.addWidget(add_btn)
-        c_layout.addLayout(url_row)
-
-        self.status_lbl = make_label("", color=T("success"))
-        self.status_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        c_layout.addWidget(self.status_lbl)
-        c_layout.addSpacing(8)
-
-        shortcut_hint = make_label("Tip: press ? anywhere for keyboard shortcuts", color=T("text3"))
-        shortcut_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        c_layout.addWidget(shortcut_hint)
-
-        tips_row = QHBoxLayout()
-        for tip in ["Video", "Playlist", "Pinterest", "Facebook", "Instagram", "Boards / Images"]:
-            tips_row.addWidget(pill("✓ " + tip, "success"))
-        c_layout.addLayout(tips_row)
-
-        c_layout.addSpacing(12)
-        batch_title = make_label("BATCH IMPORT", "section_label")
-        c_layout.addWidget(batch_title)
-
-        self.batch_entry = QTextEdit()
-        self.batch_entry.setPlaceholderText("Paste multiple URLs here, one per line…")
-        self.batch_entry.setMaximumHeight(100)
-        self.batch_entry.setStyleSheet(f"""
-            QTextEdit {{
-                background: {T('bg3')}; border: 1.5px solid {T('border')};
-                border-radius: 8px; padding: 8px; color: {T('text0')};
-            }}
-            QTextEdit:focus {{ border-color: {T('accent')}; }}
-        """)
-        c_layout.addWidget(self.batch_entry)
-        batch_row = QHBoxLayout()
-        batch_btn = make_btn("Add All URLs", "btn_secondary", callback=self._batch_add)
-        import_btn = make_btn("Import .txt…", "btn_secondary", callback=self._import_batch_file)
-        clear_btn = make_btn("Clear", "btn_icon", callback=lambda _checked=False: self.batch_entry.clear())
-        batch_row.addWidget(batch_btn)
-        batch_row.addWidget(import_btn)
-        batch_row.addWidget(clear_btn)
-        batch_row.addStretch()
-        c_layout.addLayout(batch_row)
-
-        outer.addWidget(card)
-
-        self.stats_row = QHBoxLayout()
-        self.stats_row.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        outer.addLayout(self.stats_row)
         self._refresh_stats()
+
+    def show_batch_import_dialog(self):
+        """Open batch import in a dialog, keeping Start to a single row."""
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Batch import")
+        dialog.setMinimumWidth(420)
+        layout = make_vbox(
+            dialog,
+            margins=("page_margin", "page_margin", "page_margin", "page_margin"),
+            spacing="space_8",
+        )
+        layout.addWidget(make_label("Paste one URL per line:", "body_text"))
+
+        editor = QTextEdit()
+        editor.setObjectName("batch_edit")
+        editor.setPlaceholderText("Paste multiple URLs here, one per line…")
+        editor.setMinimumHeight(140)
+        editor.setPlainText(self.batch_entry.toPlainText())
+        layout.addWidget(editor)
+
+        buttons = make_hbox(spacing="space_8")
+        import_btn = make_btn("Import .txt…", "btn_secondary")
+        import_btn.clicked.connect(
+            lambda _checked=False: self._import_batch_file()
+        )
+        buttons.addWidget(import_btn)
+        buttons.addStretch()
+        cancel_btn = make_btn("Cancel", "btn_secondary", callback=dialog.reject)
+        add_btn = make_btn("Add", "btn_primary", callback=dialog.accept)
+        buttons.addWidget(cancel_btn)
+        buttons.addWidget(add_btn)
+        layout.addLayout(buttons)
+
+        previous_entry = self.batch_entry
+        self.batch_entry = editor
+        try:
+            accepted = dialog.exec() == QDialog.DialogCode.Accepted
+            if accepted:
+                self._batch_add()
+        finally:
+            previous_entry.setPlainText(editor.toPlainText())
+            self.batch_entry = previous_entry
 
     def focus_url(self):
         if self._url_entry:
@@ -133,19 +138,23 @@ class StartPage(QWidget):
     def _on_submit(self):
         url = self._url_entry.text().strip()
         if not url:
+            self._set_status("Paste a supported media URL first.", T("warning"))
             return
         if is_instagram_profile_url(url):
-            self._set_status("ℹ Profile URL: use “Instagram profile…” instead", T("info"))
+            self._set_status("Profile URL: use “Instagram profile…” instead", T("info"))
             return
         if not validate_url(url):
-            self._set_status("⚠ Not a valid supported media URL", T("warning"))
+            self._set_status(
+                "Not a valid supported media URL — check the link and try again",
+                T("warning"),
+            )
             return
         result = link_queue.add(url)
         if result:
-            self._set_status("✓ Link added to queue — switch to Pending Links", T("success"))
+            self._set_status("Link added to queue — switch to Pending Links", T("success"))
             self._url_entry.clear()
         else:
-            self._set_status("ℹ Already in queue", T("info"))
+            self._set_status("Already in queue — open Pending Links to review it", T("info"))
 
     def _record_profile_history(self, value: str, result=None, error: str = ""):
         try:
@@ -165,6 +174,8 @@ class StartPage(QWidget):
             pass
 
     def _download_profile(self):
+        if self._profile_button is not None and not self._profile_button.isEnabled():
+            return
         value, accepted = QInputDialog.getText(
             self, "Instagram profile", "Username or public profile URL:",
         )
@@ -216,11 +227,11 @@ class StartPage(QWidget):
             self._profile_button.setEnabled(True)
             self._profile_button.setText("Instagram profile…")
         if ok:
-            self._set_status("✓ " + message, T("success"))
+            self._set_status(message, T("success"))
             QMessageBox.information(self, "Instagram profile", message)
         else:
-            self._set_status("⚠ " + message, T("error"))
-            QMessageBox.warning(self, "Instagram profile", message)
+            self._set_status(display_error(message), T("error"))
+            QMessageBox.warning(self, "Instagram profile", display_error(message))
 
     def _batch_add(self):
         text = self.batch_entry.toPlainText()
@@ -233,7 +244,7 @@ class StartPage(QWidget):
         added = sum(1 for u in media_urls if validate_url(u) and link_queue.add(u))
         self.batch_entry.clear()
         suffix = f"; {skipped} profile URL(s) skipped" if skipped else ""
-        self._set_status(f"✓ Added {added} of {len(urls)} URLs{suffix}", T("success"))
+        self._set_status(f"Added {added} of {len(urls)} URLs{suffix}", T("success"))
 
     def _import_batch_file(self):
         filepath, _ = QFileDialog.getOpenFileName(
@@ -256,25 +267,41 @@ class StartPage(QWidget):
 
     def _set_status(self, msg: str, color: str):
         self.status_lbl.setText(msg)
-        self.status_lbl.setStyleSheet(f"color: {color};")
-        QTimer.singleShot(3000, lambda: self.status_lbl.setText(""))
+        self.status_lbl.setVisible(bool(msg))
+        set_color(self.status_lbl, color)
+
+        def clear_status():
+            self.status_lbl.setText("")
+            self.status_lbl.setVisible(False)
+
+        QTimer.singleShot(D("status_message_duration_long"), clear_status)
 
     def _refresh_stats(self):
-        while self.stats_row.count():
+        # Some headless Qt test doubles return a placeholder instead of an
+        # integer from count().  Never let that value drive an infinite loop.
+        while isinstance(self.stats_row.count(), int) and self.stats_row.count() > 0:
             item = self.stats_row.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
         st = history.stats()
-        for label, value, color_key in [
-            ("Downloads", str(st["total"]),     "info"),
-            ("Completed", str(st["completed"]), "success"),
-            ("Failed",    str(st["failed"]),    "error"),
+        counters = []
+        for label, value, color_key, tooltip in [
+            ("total", str(st["total"]), "info", "Total downloads"),
+            ("done", str(st["completed"]), "success", "Completed downloads"),
+            ("failed", str(st["failed"]), "error", "Failed downloads"),
         ]:
-            card = QFrame(); card.setObjectName("card")
-            cl   = QVBoxLayout(card); cl.setContentsMargins(20, 12, 20, 12); cl.setSpacing(4)
-            v = make_label(value, bold=True, size=20, color=T(color_key))
-            v.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            k = make_label(label, color=T("text2"))
-            k.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            cl.addWidget(v); cl.addWidget(k)
-            self.stats_row.addWidget(card)
+            counter = make_label(
+                f"{value} {label}", color=T(color_key), word_wrap=False,
+            )
+            counter.setObjectName("stat_counter")
+            counter.setToolTip(f"{tooltip}: {value}")
+            counter.setSizePolicy(
+                QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed,
+            )
+            counter.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            counters.append(counter)
+        if hasattr(self.stats_row, "set_items"):
+            self.stats_row.set_items(counters)
+        else:
+            for counter in counters:
+                self.stats_row.addWidget(counter)

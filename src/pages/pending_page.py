@@ -4,15 +4,22 @@ from typing import Dict
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QDialog, QFrame, QHBoxLayout, QPushButton, QTextEdit, QVBoxLayout, QWidget,
+    QDialog, QFrame, QPushButton, QWidget,
 )
 
 from ..dialogs.playlist_dialog import PlaylistDialog
 from ..download_manager import DLItem, download_manager
 from ..link_queue import LinkItem, LinkStatus, link_queue
 from ..settings_history import config_for_link, settings
+from ..theme import D
 from ..themes import T
-from ..ui_helpers import empty_state, make_btn, make_label, pill, scroll_area, sep
+from ..components import (
+    FlowLayout, empty_state, make_btn, make_elided_label, make_label, pill,
+    scroll_area, make_hbox, make_vbox, make_status_dot, make_status_message,
+    show_error_details,
+)
+from ..text_utils import display_error
+
 from ..utils import (
     fmt_dur, fmt_elapsed, fmt_views, get_available_audio_languages, is_facebook_url,
     is_instagram_url, is_pinterest_url,
@@ -26,44 +33,44 @@ class PendingPage(QWidget):
         link_queue.updated.connect(self.refresh)
 
     def _build(self):
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(30, 25, 30, 20); layout.setSpacing(16)
+        layout = make_vbox(self)
+        layout.setContentsMargins(D("page_margin"), D("page_margin"), D("page_margin"), D("page_margin")); layout.setSpacing(D("card_gap"))
 
-        hdr = QHBoxLayout()
-        hdr.addWidget(make_label("Pending Links", "page_title"))
-        hdr.addStretch()
-        self.counts_lbl = make_label("", color=T("text2"))
+        hdr = FlowLayout()
+        hdr.setSpacing(D("space_8"))
+        hdr.addWidget(make_label("Pending Links", "page_title", word_wrap=False))
+        self.counts_lbl = make_label("", color=T("text2"), word_wrap=False)
         hdr.addWidget(self.counts_lbl)
         layout.addLayout(hdr)
 
-        tab_row = QHBoxLayout()
+        tab_row = FlowLayout()
+        tab_row.setSpacing(D("space_8"))
         self._current_tab = "available"
         self.tab_btns: Dict[str, QPushButton] = {}
         for tab_id, text in [("available","Available"),("processing","Processing"),("failed","Failed")]:
-            btn = make_btn(text, "btn_secondary"); btn.setCheckable(True); btn.setFixedHeight(36)
+            btn = make_btn(text, "btn_secondary"); btn.setCheckable(True); btn.setMinimumHeight(D("control_height"))
             btn.clicked.connect(lambda _, t=tab_id: self._switch_tab(t))
             tab_row.addWidget(btn); self.tab_btns[tab_id] = btn
-        tab_row.addStretch()
 
-        self.dl_all_btn = make_btn("⬇  Download All  (Ctrl+D)", "btn_primary",
-                                   callback=self._download_all)
-        self.dl_all_btn.setFixedHeight(36); tab_row.addWidget(self.dl_all_btn)
+        self.dl_all_btn = make_btn("Download All  (Ctrl+D)", "btn_primary",
+                                   callback=self._download_all, icon="download")
+        self.dl_all_btn.setMinimumHeight(D("control_height")); tab_row.addWidget(self.dl_all_btn)
 
-        retry_btn = make_btn("↺  Retry All  (Ctrl+R)", "btn_secondary",
-                             callback=link_queue.retry_all_failed)
-        retry_btn.setFixedHeight(36); tab_row.addWidget(retry_btn)
+        retry_btn = make_btn("Retry All  (Ctrl+R)", "btn_secondary",
+                             callback=link_queue.retry_all_failed, icon="refresh-cw")
+        retry_btn.setMinimumHeight(D("control_height")); tab_row.addWidget(retry_btn)
 
-        clear_btn = make_btn("✕  Clear Tab", "btn_secondary", callback=self._clear_tab)
-        clear_btn.setFixedHeight(36); tab_row.addWidget(clear_btn)
+        clear_btn = make_btn("Clear Tab", "btn_secondary", callback=self._clear_tab, icon="x")
+        clear_btn.setMinimumHeight(D("control_height")); tab_row.addWidget(clear_btn)
         refresh_btn = make_btn(
-            "↻", "btn_icon", callback=lambda _checked=False: self.refresh())
+            "", "btn_icon", callback=lambda _checked=False: self.refresh(), icon="refresh-cw")
         refresh_btn.setToolTip("Refresh (F5)")
-        refresh_btn.setFixedSize(36, 36); tab_row.addWidget(refresh_btn)
+        refresh_btn.setFixedSize(D("icon_button_size"), D("icon_button_size")); tab_row.addWidget(refresh_btn)
         layout.addLayout(tab_row)
 
         self.list_container = QWidget()
-        self.list_layout    = QVBoxLayout(self.list_container)
-        self.list_layout.setSpacing(6)
+        self.list_layout    = make_vbox(self.list_container)
+        self.list_layout.setSpacing(D("card_gap"))
         self.list_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         layout.addWidget(scroll_area(self.list_container))
 
@@ -79,7 +86,7 @@ class PendingPage(QWidget):
         self.refresh()
 
     def refresh(self):
-        while self.list_layout.count():
+        while isinstance(self.list_layout.count(), int) and self.list_layout.count() > 0:
             item = self.list_layout.takeAt(0)
             if item.widget(): item.widget().deleteLater()
 
@@ -103,11 +110,11 @@ class PendingPage(QWidget):
 
         if not items:
             msgs = {
-                "available":  ("🔗", "No media ready",
+                "available":  ("list", "No media ready",
                                "Paste a supported media URL on the Start page to begin"),
-                "processing": ("⟳", "No links are being processed",
+                "processing": ("loader-circle", "No links are being processed",
                                "Add a URL on the Start page"),
-                "failed":     ("✕", "No failed links",
+                "failed":     ("circle-x", "No failed links",
                                "All links processed successfully"),
             }
             icon, title, sub = msgs[tab]
@@ -119,8 +126,8 @@ class PendingPage(QWidget):
 
     def _make_card(self, item: LinkItem) -> QFrame:
         card = QFrame(); card.setObjectName("card")
-        row  = QHBoxLayout(card)
-        row.setContentsMargins(16, 12, 16, 12); row.setSpacing(12)
+        row  = make_hbox(card)
+        row.setContentsMargins(D("card_padding"), D("card_padding"), D("card_padding"), D("card_padding")); row.setSpacing(D("space_12"))
 
         dot_colors = {
             LinkStatus.PENDING:    T("text3"),
@@ -128,19 +135,16 @@ class PendingPage(QWidget):
             LinkStatus.AVAILABLE:  T("success"),
             LinkStatus.FAILED:     T("error"),
         }
-        dot = QFrame()
-        dot.setStyleSheet(f"""
-            background: {dot_colors.get(item.status, T('text3'))};
-            border-radius: 5px;
-            min-width: 10px; max-width: 10px;
-            min-height: 10px; max-height: 10px;
-        """)
+        dot = make_status_dot(
+            dot_colors.get(item.status, T("text3")), large=True,
+        )
         row.addWidget(dot)
 
-        info = QVBoxLayout(); info.setSpacing(3)
+        info = make_vbox(); info.setSpacing(D("space_4"))
+        badges = FlowLayout()
+        badges.setSpacing(D("space_8"))
         title = item.title or f"Fetching… ({item.video_id})"
-        if len(title) > 65: title = title[:62] + "…"
-        info.addWidget(make_label(title, bold=True))
+        info.addWidget(make_elided_label(title, bold=True))
 
         meta_parts = []
         pinterest = is_pinterest_url(item.url)
@@ -149,46 +153,53 @@ class PendingPage(QWidget):
         media_type = (item.video_info or {}).get("media_type", "")
         if item.is_playlist:
             meta_parts.append(
-                f"📋 Board — {item.playlist_count} pins" if pinterest
-                else f"📋 Playlist — {item.playlist_count} videos")
+                f"Board — {item.playlist_count} pins" if pinterest
+                else f"Playlist — {item.playlist_count} videos")
         if item.status == LinkStatus.AVAILABLE and not (item.is_playlist and pinterest):
             if media_type == "image":
-                meta_parts.append("🖼 Image")
+                meta_parts.append("Image")
             elif pinterest:
-                meta_parts.append("📌 Pinterest video")
+                meta_parts.append("Pinterest video")
             elif facebook:
-                meta_parts.append("🎬 Facebook video")
+                meta_parts.append("Facebook video")
             elif instagram:
                 kind = (item.video_info or {}).get("kind", "post")
-                meta_parts.append(f"📸 Instagram {kind}")
+                meta_parts.append(f"Instagram {kind}")
             if item.duration: meta_parts.append(fmt_dur(item.duration))
             if item.views:    meta_parts.append(f"{fmt_views(item.views)} views")
-            if item.channel:  meta_parts.append(item.channel[:30])
+            if item.channel:  meta_parts.append(item.channel)
             langs = get_available_audio_languages(item.video_info)
             if langs:
-                meta_parts.append(f"🔊 {', '.join(langs[:4])}")
+                meta_parts.append(f"AUDIO: {', '.join(langs[:4])}")
         elif item.status == LinkStatus.FAILED:
-            meta_parts.append(f"⚠ {item.error[:80]}")
+            meta_parts.append("Download failed")
         elif item.status == LinkStatus.PROCESSING:
             elapsed = ""
             if item.started_at:
                 secs    = (datetime.now() - item.started_at).total_seconds()
                 elapsed = f" — {fmt_elapsed(secs)}"
-            meta_parts.append(f"⟳ Fetching media info{elapsed}…")
+            meta_parts.append(f"Fetching media info{elapsed}…")
         else:
             meta_parts.append("Waiting in queue…")
 
         meta_color = T("error") if item.status == LinkStatus.FAILED else T("text2")
         info.addWidget(make_label(" · ".join(meta_parts), color=meta_color))
-        row.addLayout(info); row.addStretch()
+        if item.status == LinkStatus.FAILED:
+            info.addWidget(make_status_message(
+                display_error(item.error), T("error"),
+            ))
+        info.addLayout(badges)
+        row.addLayout(info, 1)
 
         if item.is_playlist:
-            row.addWidget(pill("BOARD" if pinterest else "PLAYLIST", "playlist"))
+            badges.addWidget(pill("BOARD" if pinterest else "PLAYLIST", "playlist"))
         elif item.status == LinkStatus.AVAILABLE:
             label = ("IMAGE" if media_type == "image" else
                      "PINTEREST" if pinterest else "FACEBOOK" if facebook
                      else "INSTAGRAM" if instagram else "READY")
-            row.addWidget(pill(label, "info" if pinterest or facebook or instagram else "success"))
+            badges.addWidget(pill(
+                label, "info" if pinterest or facebook or instagram else "success",
+            ))
 
         if item.status == LinkStatus.AVAILABLE:
             if item.is_playlist:
@@ -197,36 +208,29 @@ class PendingPage(QWidget):
             else:
                 dl_btn = make_btn("Download", "btn_primary",
                                   callback=lambda _, i=item: self._download_item(i))
-            dl_btn.setFixedHeight(34); row.addWidget(dl_btn)
+            dl_btn.setMinimumHeight(D("control_height")); row.addWidget(dl_btn)
 
         if item.status == LinkStatus.FAILED:
             retry_btn = make_btn("Retry", "btn_secondary",
                                  callback=lambda _, i=item: link_queue.retry(i.video_id))
-            retry_btn.setFixedHeight(34); row.addWidget(retry_btn)
+            retry_btn.setMinimumHeight(D("control_height")); row.addWidget(retry_btn)
 
             detail_btn = make_btn("Details", "btn_secondary",
                                   callback=lambda _, i=item: self._show_error_detail(i))
-            detail_btn.setFixedHeight(34); row.addWidget(detail_btn)
+            detail_btn.setMinimumHeight(D("control_height")); row.addWidget(detail_btn)
 
-        rm_btn = make_btn("✕", "btn_icon",
+        rm_btn = make_btn("", "btn_icon", icon="x",
                           callback=lambda _, i=item: link_queue.remove(i.video_id))
-        rm_btn.setFixedSize(30, 30); rm_btn.setToolTip("Remove")
+        rm_btn.setFixedSize(D("icon_button_size"), D("icon_button_size")); rm_btn.setToolTip("Remove")
         row.addWidget(rm_btn)
         return card
 
     def _show_error_detail(self, item: LinkItem):
-        dlg = QDialog(self)
-        dlg.setWindowTitle("Error Details")
-        dlg.setMinimumWidth(480)
-        lay = QVBoxLayout(dlg)
-        lay.addWidget(make_label(item.title or item.url, bold=True))
-        lay.addWidget(sep())
-        txt = QTextEdit(); txt.setPlainText(item.error or "No details available.")
-        txt.setReadOnly(True); txt.setFixedHeight(140)
-        lay.addWidget(txt)
-        close = make_btn("Close", "btn_secondary", callback=dlg.accept)
-        close.setFixedHeight(36); lay.addWidget(close)
-        dlg.exec()
+        show_error_details(
+            item.title or item.url,
+            item.error or "No details available.",
+            self,
+        )
 
     def _download_item(self, item: LinkItem, config: dict = None):
         config = config_for_link(item, config)

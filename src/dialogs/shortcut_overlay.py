@@ -1,9 +1,11 @@
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import QDialog, QFrame, QHBoxLayout, QLabel, QVBoxLayout
+from PySide6.QtWidgets import QDialog, QFrame
 
+from ..theme import D
 from ..themes import T
-from ..ui_helpers import make_btn, make_label, sep
+from ..components import make_btn, make_label, sep, make_hbox, make_vbox, make_grid
+
 
 
 SHORTCUT_REFERENCE = [
@@ -35,46 +37,48 @@ class ShortcutOverlay(QDialog):
         self._build()
 
     def _build(self):
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(20, 20, 20, 20)
+        outer = make_vbox(self)
+        outer.setContentsMargins(D("space_24"), D("space_24"), D("space_24"), D("space_24"))
 
         card = QFrame()
-        card.setObjectName("shortcut_overlay")
-        layout = QVBoxLayout(card)
-        layout.setContentsMargins(28, 24, 28, 24)
-        layout.setSpacing(18)
+        card.setObjectName("modal_dialog")
+        layout = make_vbox(card)
+        layout.setContentsMargins(D("card_padding_large"), D("card_padding_large"), D("card_padding_large"), D("card_padding_large"))
+        layout.setSpacing(D("space_16"))
 
-        hdr = QHBoxLayout()
-        hdr.addWidget(make_label("⌨  Keyboard Shortcuts", bold=True, size=14))
+        hdr = make_hbox()
+        hdr.addWidget(make_label("Keyboard Shortcuts", "card_title", bold=True))
         hdr.addStretch()
-        close = make_btn("✕", "btn_icon", callback=self.close)
-        close.setFixedSize(28, 28)
+        close = make_btn("", "btn_icon", icon="x", callback=self.close)
+        close.setFixedSize(D("icon_button_size"), D("icon_button_size"))
         hdr.addWidget(close)
         layout.addLayout(hdr)
         layout.addWidget(sep())
 
-        grid = QHBoxLayout()
-        grid.setSpacing(32)
+        grid = make_grid()
+        grid.setHorizontalSpacing(D("space_24"))
+        grid.setVerticalSpacing(D("space_16"))
 
-        for section, items in SHORTCUT_REFERENCE:
-            col = QVBoxLayout()
-            col.setSpacing(8)
+        for index, (section, items) in enumerate(SHORTCUT_REFERENCE):
+            col = make_vbox()
+            col.setSpacing(D("space_8"))
             col.addWidget(make_label(section.upper(), "section_label"))
             for key, desc in items:
-                row = QHBoxLayout()
-                key_lbl = QLabel(key)
-                key_lbl.setObjectName("shortcut_key")
-                key_lbl.setFixedWidth(130)
+                row = make_hbox()
+                key_lbl = make_label(key, "shortcut_key")
+                key_lbl.setFixedWidth(D("shortcut_key_width"))
                 row.addWidget(key_lbl)
-                row.addWidget(make_label(desc, color=T("text1")))
+                desc_lbl = make_label(desc, color=T("text1"))
+                desc_lbl.setWordWrap(True)
+                row.addWidget(desc_lbl, 1)
                 col.addLayout(row)
             col.addStretch()
-            grid.addLayout(col)
+            grid.addLayout(col, index // 2, index % 2)
 
         layout.addLayout(grid)
 
         close_btn = make_btn("Close  (Esc)", "btn_secondary", callback=self.close)
-        close_btn.setFixedHeight(38)
+        close_btn.setMinimumHeight(D("control_height"))
         layout.addWidget(close_btn)
 
         outer.addWidget(card)

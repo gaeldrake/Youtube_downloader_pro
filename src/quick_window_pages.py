@@ -9,14 +9,21 @@ from typing import Dict, List
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFrame, QHBoxLayout, QLineEdit, QPushButton,
-    QScrollArea, QVBoxLayout, QWidget,
+    QFrame, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
 from .link_queue import LinkItem, LinkStatus, link_queue
 from .settings_history import build_config, settings
+from .theme import D
 from .themes import T
-from .ui_helpers import empty_state, make_btn, make_label, sep
+from .components import (
+    FlowLayout, WrappingCheckBox, empty_state, make_btn, make_elided_label, make_label, sep,
+    make_hbox, make_vbox, set_color, make_status_message, make_status_stripe,
+    make_line_edit, make_combo,
+)
+from .text_utils import display_error
+
+
 from .utils import (
     AUDIO_FORMATS, AUDIO_QUALITIES, VIDEO_FORMATS, VIDEO_QUALITIES,
     fmt_dur, fmt_views, get_available_audio_languages,
@@ -26,7 +33,7 @@ from .utils import (
 
 
 def _clear_layout(layout: QVBoxLayout):
-    while layout.count():
+    while isinstance(layout.count(), int) and layout.count() > 0:
         entry = layout.takeAt(0)
         widget = entry.widget()
         if widget is not None:
@@ -43,38 +50,27 @@ def _header(
 ) -> QFrame:
     header = QFrame()
     header.setObjectName("quick_header")
-    layout = QHBoxLayout(header)
-    layout.setContentsMargins(14, 10, 10, 6)
-    layout.setSpacing(4)
+    layout = make_hbox(header)
+    layout.setContentsMargins(D("space_16"), D("space_8"), D("space_8"), D("space_8"))
+    layout.setSpacing(D("space_8"))
     layout.addWidget(make_label(title, bold=True, color=title_color or T("text0")))
     layout.addStretch()
-    for text, callback in (
-        ("DOWNLOADS", downloads_callback),
-        ("MAIN", main_callback),
-        ("← BACK", back_callback),
-        ("✕", close_callback),
+    for text, callback, icon in (
+        ("", downloads_callback, "download"),
+        ("", main_callback, "app-window"),
+        ("", back_callback, "arrow-left"),
+        ("", close_callback, "x"),
     ):
         if callback is None:
             continue
         button = make_btn(
-            text, "btn_icon",
+            text, "btn_icon", icon=icon,
             callback=lambda _checked=False, cb=callback: cb(),
         )
-        button.setFixedHeight(26)
+        button.setToolTip(icon.replace("-", " "))
+        button.setMinimumHeight(D("control_height"))
         layout.addWidget(button)
     return header
-
-
-def _status_style(color: str, active: bool) -> str:
-    if active:
-        return (
-            f"background:{color}; color:white; border:none; "
-            "border-radius:6px; padding:8px; font-weight:700;"
-        )
-    return (
-        f"background:{T('bg3')}; color:{T('text3')}; border:1px solid {T('border')}; "
-        "border-radius:6px; padding:8px;"
-    )
 
 
 class QuickMainContent(QFrame):
@@ -89,9 +85,9 @@ class QuickMainContent(QFrame):
         super().__init__(parent)
         self.setObjectName("float_win")
         self._queue = queue if queue is not None else link_queue
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(4, 4, 4, 8)
-        layout.setSpacing(8)
+        layout = make_vbox(self)
+        layout.setContentsMargins(D("page_margin"), D("page_margin"), D("page_margin"), D("page_margin"))
+        layout.setSpacing(D("space_8"))
         layout.addWidget(_header(
             "DOWNLOADER PRO",
             main_callback=self.main_requested.emit,
@@ -99,17 +95,17 @@ class QuickMainContent(QFrame):
             downloads_callback=self.downloads_requested.emit,
         ))
 
-        self._url_edit = QLineEdit()
+        self._url_edit = make_line_edit()
         self._url_edit.setObjectName("url_bar")
         self._url_edit.setPlaceholderText("Paste a YouTube, Pinterest, Facebook or Instagram media URL…")
-        self._url_edit.setFixedHeight(38)
+        self._url_edit.setMinimumHeight(D("control_height"))
         self._url_edit.returnPressed.connect(self._submit)
         layout.addWidget(self._url_edit)
 
-        self._auto_download_button = QPushButton("⚡ Auto-download: OFF")
+        self._auto_download_button = QPushButton("Auto-download: OFF")
         self._auto_download_button.setObjectName("auto_download_button")
         self._auto_download_button.setCheckable(True)
-        self._auto_download_button.setFixedHeight(32)
+        self._auto_download_button.setFixedHeight(D("control_height"))
         self._auto_download_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self._auto_download_button.setToolTip(
             "Automatically download a supported single-media URL when it is copied. "
@@ -119,22 +115,25 @@ class QuickMainContent(QFrame):
         layout.addWidget(self._auto_download_button)
         self._update_auto_download_button(False)
 
-        self._status = make_label("", color=T("text2"))
+        self._status = make_status_message(color=T("text2"))
         self._status.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self._status)
         self._status_timer = QTimer(self)
         self._status_timer.setSingleShot(True)
         self._status_timer.timeout.connect(lambda: self._status.setText(""))
 
-        row = QHBoxLayout()
-        row.setSpacing(5)
+        row = FlowLayout()
+        row.setSpacing(D("space_8"))
         self._category_buttons: Dict[str, QPushButton] = {}
-        for key, label, color in (
-            ("available", "Available", T("success")),
-            ("pending", "Pending", T("warning")),
-            ("failed", "Failed", T("error")),
+        for key, label, status in (
+            ("available", "Available", "success"),
+            ("pending", "Pending", "warning"),
+            ("failed", "Failed", "error"),
         ):
             button = QPushButton(f"{label}  0")
+            button.setFixedHeight(D("control_height"))
+            button.setObjectName("status_tab")
+            button.setProperty("status", status)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.clicked.connect(lambda _, view=key: self.category_requested.emit(view))
             self._category_buttons[key] = button
@@ -145,14 +144,12 @@ class QuickMainContent(QFrame):
     def _update_auto_download_button(self, enabled: bool):
         enabled = bool(enabled)
         self._auto_download_button.setText(
-            f"⚡ Auto-download: {'ON' if enabled else 'OFF'}"
+            f"Auto-download: {'ON' if enabled else 'OFF'}"
         )
-        self._auto_download_button.setStyleSheet(
-            f"background:{T('success') if enabled else T('bg3')}; "
-            f"color:{'#ffffff' if enabled else T('text1')}; "
-            f"border:1px solid {T('border')}; border-radius:8px; "
-            "padding:6px; font-weight:700;"
-        )
+        button = self._auto_download_button
+        button.setProperty("active", enabled)
+        button.style().unpolish(button)
+        button.style().polish(button)
 
     def _on_auto_download_toggled(self, enabled: bool):
         enabled = bool(enabled)
@@ -172,21 +169,24 @@ class QuickMainContent(QFrame):
         if not url:
             return
         if is_instagram_profile_url(url):
-            self._set_status("ℹ Profile URLs are not media; use the profile action", T("info"))
+            self._set_status("Profile URLs are not media; use the profile action", T("info"))
             return
         if not validate_url(url):
-            self._set_status("⚠ Not a valid supported media URL", T("warning"))
+            self._set_status(
+                "Not a valid supported media URL — check the link and try again",
+                T("warning"),
+            )
             return
         self._url_edit.clear()
-        self._set_status("✓ Added to the queue", T("success"))
+        self._set_status("Added to the queue", T("success"))
         self.url_submitted.emit(url)
 
     def _set_status(self, message: str, color: str):
         self._status_timer.stop()
         self._status.setText(message)
-        self._status.setStyleSheet(f"color:{color};")
+        set_color(self._status, color)
         if message:
-            self._status_timer.start(2500)
+            self._status_timer.start(D("status_message_duration"))
 
     def set_url(self, url: str):
         self._url_edit.setText(url)
@@ -197,12 +197,9 @@ class QuickMainContent(QFrame):
             count = counts.get(key, 0)
             label = key.capitalize()
             button.setText(f"{label}  {count}")
-            color = {
-                "available": T("success"),
-                "pending": T("warning"),
-                "failed": T("error"),
-            }[key]
-            button.setStyleSheet(_status_style(color, count > 0))
+            button.setProperty("active", count > 0)
+            button.style().unpolish(button)
+            button.style().polish(button)
 
 
 class QuickCategoryContent(QFrame):
@@ -217,9 +214,9 @@ class QuickCategoryContent(QFrame):
         super().__init__(parent)
         self.setObjectName("float_win")
         self.category = category
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(4, 4, 4, 8)
-        layout.setSpacing(6)
+        layout = make_vbox(self)
+        layout.setContentsMargins(D("page_margin"), D("page_margin"), D("page_margin"), D("page_margin"))
+        layout.setSpacing(D("space_8"))
         category_color = {
             "available": T("success"), "pending": T("warning"),
             "failed": T("error"),
@@ -236,12 +233,13 @@ class QuickCategoryContent(QFrame):
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.scroll.setMinimumHeight(150)
-        self.scroll.setMaximumHeight(500)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setMinimumHeight(D("scroll_min_height"))
+        self.scroll.setMaximumHeight(D("scroll_max_height"))
         self.content = QWidget()
-        self.list_layout = QVBoxLayout(self.content)
-        self.list_layout.setContentsMargins(4, 4, 4, 4)
-        self.list_layout.setSpacing(5)
+        self.list_layout = make_vbox(self.content)
+        self.list_layout.setContentsMargins(D("page_margin"), D("page_margin"), D("page_margin"), D("page_margin"))
+        self.list_layout.setSpacing(D("card_gap"))
         self.list_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.scroll.setWidget(self.content)
         layout.addWidget(self.scroll)
@@ -251,12 +249,12 @@ class QuickCategoryContent(QFrame):
         _clear_layout(self.list_layout)
         if not items:
             messages = {
-                "available": ("✓", "No available media", "Copy a supported media URL to add one"),
-                "pending": ("⟳", "No links being processed", ""),
-                "failed": ("✕", "No failed links", ""),
+                "available": ("circle-check", "No available media", "Copy a supported media URL to add one"),
+                "pending": ("loader-circle", "No links being processed", ""),
+                "failed": ("circle-x", "No failed links", ""),
             }
             icon, title, subtitle = messages.get(
-                self.category, ("○", "Empty", "")
+                self.category, ("list", "Empty", "")
             )
             self.list_layout.addWidget(empty_state(icon, title, subtitle))
             return
@@ -266,9 +264,9 @@ class QuickCategoryContent(QFrame):
     def _make_card(self, item: LinkItem) -> QFrame:
         card = QFrame()
         card.setObjectName("card")
-        row = QHBoxLayout(card)
-        row.setContentsMargins(8, 8, 8, 8)
-        row.setSpacing(8)
+        row = make_hbox(card)
+        row.setContentsMargins(D("card_padding"), D("card_padding"), D("card_padding"), D("card_padding"))
+        row.setSpacing(D("space_8"))
 
         color = {
             LinkStatus.PENDING: T("text3"),
@@ -276,61 +274,54 @@ class QuickCategoryContent(QFrame):
             LinkStatus.AVAILABLE: T("success"),
             LinkStatus.FAILED: T("error"),
         }.get(item.status, T("text3"))
-        stripe = QFrame()
-        stripe.setFixedWidth(4)
-        stripe.setStyleSheet(f"background:{color}; border-radius:2px;")
+        stripe = make_status_stripe(color)
         row.addWidget(stripe)
 
-        info = QVBoxLayout()
-        info.setSpacing(2)
+        info = make_vbox()
+        info.setSpacing(D("space_4"))
         title = item.title or f"Loading… ({item.video_id[:8]})"
-        title_label = make_label(title, bold=True, color=T("text0"))
-        title_label.setToolTip(item.title or title)
-        if len(title) > 34:
-            title_label.setText(title[:31] + "…")
+        title_label = make_elided_label(title, bold=True, color=T("text0"))
         info.addWidget(title_label)
         if item.status == LinkStatus.AVAILABLE:
             if item.is_playlist and is_pinterest_url(item.url):
-                meta = f"📋 Board  |  {item.playlist_count} pins"
+                meta = f"Board  |  {item.playlist_count} pins"
             elif (item.video_info or {}).get("media_type") == "image":
-                meta = "🖼 Image"
+                meta = "Image"
             elif is_pinterest_url(item.url):
-                meta = "📌 Pinterest video"
+                meta = "Pinterest video"
             elif is_facebook_url(item.url):
-                meta = f"🎬 Facebook  |  {fmt_dur(item.duration)}  |  {fmt_views(item.views)} views"
+                meta = f"Facebook  |  {fmt_dur(item.duration)}  |  {fmt_views(item.views)} views"
             elif is_instagram_url(item.url):
                 kind = (item.video_info or {}).get("kind") or "post"
-                meta = f"📸 Instagram {kind}  |  {fmt_dur(item.duration)}  |  {fmt_views(item.views)} views"
+                meta = f"Instagram {kind}  |  {fmt_dur(item.duration)}  |  {fmt_views(item.views)} views"
             else:
                 meta = f"{fmt_dur(item.duration)}  |  {fmt_views(item.views)} views"
             if item.channel and not (item.is_playlist and is_pinterest_url(item.url)):
-                meta += f"  |  {item.channel[:24]}"
+                meta += f"  |  {item.channel}"
             info.addWidget(make_label(meta, color=T("text3")))
         elif item.status == LinkStatus.FAILED:
             error = item.error or "Unknown error"
-            if len(error) > 45:
-                error = error[:42] + "…"
-            error_label = make_label(f"Error: {error}", color=T("error"))
-            error_label.setWordWrap(True)
-            info.addWidget(error_label)
+            info.addWidget(make_status_message(
+                display_error(error), T("error"),
+            ))
         elif item.status == LinkStatus.PROCESSING:
             info.addWidget(make_label("Checking media information…", color=T("warning")))
         else:
             info.addWidget(make_label("Waiting in queue…", color=T("text3")))
         row.addLayout(info, 1)
 
-        actions = QHBoxLayout()
-        actions.setSpacing(4)
+        actions = make_hbox()
+        actions.setSpacing(D("space_4"))
         if item.status == LinkStatus.AVAILABLE:
             select = make_btn("SELECT", "btn_primary", callback=lambda _, i=item: self.select_requested.emit(i))
-            select.setFixedHeight(28)
+            select.setMinimumHeight(D("control_height"))
             actions.addWidget(select)
         if item.status == LinkStatus.FAILED:
             retry = make_btn("RETRY", "btn_secondary", callback=lambda _, i=item: self.retry_requested.emit(i.video_id))
-            retry.setFixedHeight(28)
+            retry.setMinimumHeight(D("control_height"))
             actions.addWidget(retry)
-        remove = make_btn("✕", "btn_icon", callback=lambda _, i=item: self.remove_requested.emit(i.video_id))
-        remove.setFixedSize(26, 26)
+        remove = make_btn("", "btn_icon", icon="x", callback=lambda _, i=item: self.remove_requested.emit(i.video_id))
+        remove.setFixedSize(D("icon_button_size"), D("icon_button_size"))
         actions.addWidget(remove)
         row.addLayout(actions)
         return card
@@ -353,9 +344,9 @@ class QuickOptionsContent(QFrame):
         self._clip_start_edit = None
         self._clip_end_edit = None
         self._other_label = None
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(4, 4, 4, 10)
-        layout.setSpacing(8)
+        layout = make_vbox(self)
+        layout.setContentsMargins(D("page_margin"), D("page_margin"), D("page_margin"), D("page_margin"))
+        layout.setSpacing(D("space_8"))
         layout.addWidget(_header(
             "DOWNLOAD OPTIONS",
             back_callback=self.back_requested.emit,
@@ -365,14 +356,10 @@ class QuickOptionsContent(QFrame):
 
         info = QFrame()
         info.setObjectName("card")
-        info_layout = QVBoxLayout(info)
-        info_layout.setContentsMargins(12, 10, 12, 10)
+        info_layout = make_vbox(info)
+        info_layout.setContentsMargins(D("card_padding"), D("card_padding"), D("card_padding"), D("card_padding"))
         title = item.title or "Unknown"
-        if len(title) > 58:
-            title = title[:55] + "…"
-        title_label = make_label(title, bold=True, color=T("text0"))
-        title_label.setWordWrap(True)
-        title_label.setToolTip(item.title or title)
+        title_label = make_elided_label(title, bold=True, color=T("text0"))
         info_layout.addWidget(title_label)
         if item.is_playlist:
             meta = f"Playlist  |  {item.playlist_count} videos"
@@ -382,7 +369,7 @@ class QuickOptionsContent(QFrame):
                 source = f"Instagram {(item.video_info or {}).get('kind', 'post')}  |  "
             meta = f"{source}{fmt_dur(item.duration)}  |  {fmt_views(item.views)} views"
             if item.channel:
-                meta += f"  |  {item.channel[:28]}"
+                meta += f"  |  {item.channel}"
         info_layout.addWidget(make_label(meta, color=T("text3")))
         layout.addWidget(info)
 
@@ -391,20 +378,18 @@ class QuickOptionsContent(QFrame):
                 "Select & Download", "btn_primary",
                 callback=lambda _checked=False: self.playlist_requested.emit(self.item),
             )
-            playlist_button.setFixedHeight(40)
+            playlist_button.setMinimumHeight(D("control_height"))
             layout.addWidget(playlist_button)
             return
 
         layout.addWidget(make_label("QUICK DOWNLOAD", "section_label"))
-        quick_row = QHBoxLayout()
+        quick_row = make_hbox()
         video_button = make_btn(
             "VIDEO", "btn_primary", callback=lambda _checked=False: self._quick("video"))
         audio_button = make_btn(
             "AUDIO", "btn_secondary", callback=lambda _checked=False: self._quick("audio"))
-        video_button.setStyleSheet(f"background:{T('video')}; color:white; border:none;")
-        audio_button.setStyleSheet(f"background:{T('audio')}; color:white; border:none;")
-        video_button.setFixedHeight(40)
-        audio_button.setFixedHeight(40)
+        video_button.setMinimumHeight(D("control_height"))
+        audio_button.setMinimumHeight(D("control_height"))
         quick_row.addWidget(video_button)
         quick_row.addWidget(audio_button)
         layout.addLayout(quick_row)
@@ -414,11 +399,11 @@ class QuickOptionsContent(QFrame):
                 callback=lambda _checked=False: self.download_requested.emit(
                     build_config("video", thumbnail_only=True)),
             )
-            thumbnail_button.setFixedHeight(32)
+            thumbnail_button.setMinimumHeight(D("control_height"))
             layout.addWidget(thumbnail_button)
         layout.addWidget(sep())
 
-        self.video_quality = QComboBox()
+        self.video_quality = make_combo()
         dynamic = get_available_video_qualities(item.video_info)
         if dynamic:
             for height, label in dynamic:
@@ -427,53 +412,57 @@ class QuickOptionsContent(QFrame):
         else:
             self.video_quality.addItems(VIDEO_QUALITIES)
         self.video_quality.setCurrentText(settings.get("video_quality"))
-        self.video_format = QComboBox()
+        self.video_format = make_combo()
         self.video_format.addItems(VIDEO_FORMATS)
         self.video_format.setCurrentText(settings.get("video_format"))
         video_download = make_btn(
             "Download Video", "btn_primary", callback=lambda _checked=False: self._custom("video"))
-        video_download.setFixedHeight(34)
+        video_download.setMinimumHeight(D("control_height"))
         layout.addWidget(make_label("Video Quality", color=T("video")))
-        video_row = QHBoxLayout()
-        video_row.addWidget(self.video_quality, 1)
-        video_row.addWidget(make_label("Format:", color=T("text2")))
-        video_row.addWidget(self.video_format)
+        video_row = make_vbox(spacing="space_8")
+        video_row.addWidget(self.video_quality)
+        format_row = make_hbox()
+        format_row.addWidget(make_label("Format:", color=T("text2")))
+        format_row.addWidget(self.video_format, 1)
+        video_row.addLayout(format_row)
         video_row.addWidget(video_download)
         layout.addLayout(video_row)
 
         layout.addWidget(sep())
-        self.audio_quality = QComboBox()
+        self.audio_quality = make_combo()
         self.audio_quality.addItems(AUDIO_QUALITIES)
         self.audio_quality.setCurrentText(settings.get("audio_quality"))
-        self.audio_format = QComboBox()
+        self.audio_format = make_combo()
         self.audio_format.addItems(AUDIO_FORMATS)
         self.audio_format.setCurrentText(settings.get("audio_format"))
         audio_download = make_btn(
             "Download Audio", "btn_secondary", callback=lambda _checked=False: self._custom("audio"))
-        audio_download.setFixedHeight(34)
+        audio_download.setMinimumHeight(D("control_height"))
         layout.addWidget(make_label("Audio Quality", color=T("audio")))
-        audio_row = QHBoxLayout()
-        audio_row.addWidget(self.audio_quality, 1)
-        audio_row.addWidget(make_label("Format:", color=T("text2")))
-        audio_row.addWidget(self.audio_format)
+        audio_row = make_vbox(spacing="space_8")
+        audio_row.addWidget(self.audio_quality)
+        audio_format_row = make_hbox()
+        audio_format_row.addWidget(make_label("Format:", color=T("text2")))
+        audio_format_row.addWidget(self.audio_format, 1)
+        audio_row.addLayout(audio_format_row)
         audio_row.addWidget(audio_download)
         layout.addLayout(audio_row)
 
         languages = get_available_audio_languages(item.video_info)
         if languages:
-            self._lang_combo = QComboBox()
+            self._lang_combo = make_combo()
             self._lang_combo.addItem("Auto (Settings priority)", "")
             for code in languages:
                 self._lang_combo.addItem(code, code)
-            lang_row = QHBoxLayout()
+            lang_row = make_hbox()
             lang_row.addWidget(make_label("Audio language", color=T("text2")))
             lang_row.addWidget(self._lang_combo, 1)
             layout.addLayout(lang_row)
 
-        clip_row = QHBoxLayout()
-        self._clip_start_edit = QLineEdit()
+        clip_row = make_hbox()
+        self._clip_start_edit = make_line_edit()
         self._clip_start_edit.setPlaceholderText("Clip start (0:00)")
-        self._clip_end_edit = QLineEdit()
+        self._clip_end_edit = make_line_edit()
         self._clip_end_edit.setPlaceholderText("Clip end (end)")
         clip_row.addWidget(self._clip_start_edit)
         clip_row.addWidget(self._clip_end_edit)
@@ -539,9 +528,9 @@ class PinterestOptionsContent(QFrame):
         self._build()
 
     def _build(self):
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(4, 4, 4, 10)
-        layout.setSpacing(8)
+        layout = make_vbox(self)
+        layout.setContentsMargins(D("page_margin"), D("page_margin"), D("page_margin"), D("page_margin"))
+        layout.setSpacing(D("space_8"))
         layout.addWidget(_header(
             "PINTEREST OPTIONS",
             back_callback=self.back_requested.emit,
@@ -556,13 +545,12 @@ class PinterestOptionsContent(QFrame):
         media_type = video_info.get("media_type", "")
         info = QFrame()
         info.setObjectName("card")
-        info_layout = QVBoxLayout(info)
-        info_layout.setContentsMargins(12, 10, 12, 10)
+        info_layout = make_vbox(info)
+        info_layout.setContentsMargins(D("card_padding"), D("card_padding"), D("card_padding"), D("card_padding"))
         title = self.item.title or "Pinterest pin"
-        title_label = make_label(title[:70] + ("…" if len(title) > 70 else ""), bold=True)
-        title_label.setWordWrap(True)
+        title_label = make_elided_label(title, bold=True)
         info_layout.addWidget(title_label)
-        meta = "📌 Pinterest"
+        meta = "Pinterest"
         if self.item.is_playlist or video_info.get("entries"):
             meta += f"  ·  Board ({self.item.playlist_count} pins)"
         elif media_type == "image" or (not videos and images):
@@ -570,7 +558,7 @@ class PinterestOptionsContent(QFrame):
         elif videos:
             meta += f"  ·  Video ({len(videos)} quality option(s))"
         if self.item.channel:
-            meta += f"  ·  {self.item.channel[:28]}"
+            meta += f"  ·  {self.item.channel}"
         info_layout.addWidget(make_label(meta, color=T("text3")))
         layout.addWidget(info)
 
@@ -581,47 +569,47 @@ class PinterestOptionsContent(QFrame):
             board_button = make_btn(
                 "Select & Download Pins", "btn_primary",
                 callback=lambda _checked=False: self.playlist_requested.emit(self.item))
-            board_button.setFixedHeight(40)
+            board_button.setMinimumHeight(D("control_height"))
             layout.addWidget(board_button)
             return
 
         if videos:
             layout.addWidget(make_label("VIDEO", "section_label"))
-            self.video_quality = QComboBox()
+            self.video_quality = make_combo()
             self.video_quality.addItems([*VIDEO_QUALITIES, "Worst Available"])
             self.video_quality.setCurrentText(settings.get("video_quality"))
-            self.video_format = QComboBox()
+            self.video_format = make_combo()
             self.video_format.addItems([*VIDEO_FORMATS, "GIF"])
             self.video_format.setCurrentText(settings.get("video_format"))
-            video_row = QHBoxLayout()
-            video_row.addWidget(self.video_quality, 1)
+            video_row = make_vbox(spacing="space_8")
+            video_row.addWidget(self.video_quality)
             video_row.addWidget(self.video_format)
             video_button = make_btn(
                 "Download Video", "btn_primary", callback=lambda _checked=False: self._video())
-            video_button.setFixedHeight(34)
+            video_button.setMinimumHeight(D("control_height"))
             video_row.addWidget(video_button)
             layout.addLayout(video_row)
 
             layout.addWidget(make_label("AUDIO", "section_label"))
-            self.audio_quality = QComboBox()
+            self.audio_quality = make_combo()
             self.audio_quality.addItems(AUDIO_QUALITIES)
             self.audio_quality.setCurrentText(settings.get("audio_quality"))
-            self.audio_format = QComboBox()
+            self.audio_format = make_combo()
             self.audio_format.addItems(AUDIO_FORMATS)
             self.audio_format.setCurrentText(settings.get("audio_format"))
-            audio_row = QHBoxLayout()
-            audio_row.addWidget(self.audio_quality, 1)
+            audio_row = make_vbox(spacing="space_8")
+            audio_row.addWidget(self.audio_quality)
             audio_row.addWidget(self.audio_format)
             audio_button = make_btn(
                 "Audio Only", "btn_secondary", callback=lambda _checked=False: self._audio())
-            audio_button.setFixedHeight(34)
+            audio_button.setMinimumHeight(D("control_height"))
             audio_row.addWidget(audio_button)
             layout.addLayout(audio_row)
 
         if images:
             image_button = make_btn(
                 "Download Image", "btn_secondary", callback=lambda _checked=False: self._image())
-            image_button.setFixedHeight(38)
+            image_button.setMinimumHeight(D("control_height"))
             layout.addWidget(image_button)
         if not videos and not images:
             layout.addWidget(make_label("No public media was found for this pin.", color=T("error")))
@@ -672,9 +660,9 @@ class QuickBatchContent(QFrame):
         self.others = list(others)
         self.config = dict(config)
         self._checks: List[tuple] = []
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(4, 4, 4, 10)
-        layout.setSpacing(8)
+        layout = make_vbox(self)
+        layout.setContentsMargins(D("page_margin"), D("page_margin"), D("page_margin"), D("page_margin"))
+        layout.setSpacing(D("space_8"))
         pinterest_batch = is_pinterest_url(primary.url)
         layout.addWidget(_header(
             "APPLY TO MORE MEDIA?" if pinterest_batch else "APPLY TO MORE VIDEOS?",
@@ -685,12 +673,10 @@ class QuickBatchContent(QFrame):
 
         summary = QFrame()
         summary.setObjectName("card")
-        summary_layout = QVBoxLayout(summary)
-        summary_layout.setContentsMargins(12, 10, 12, 10)
+        summary_layout = make_vbox(summary)
+        summary_layout.setContentsMargins(D("card_padding"), D("card_padding"), D("card_padding"), D("card_padding"))
         title = primary.title or "Unknown"
-        summary_title = make_label(f"Downloading: {title[:48]}", bold=True)
-        summary_title.setWordWrap(True)
-        summary_title.setToolTip(title)
+        summary_title = make_elided_label(f"Downloading: {title}", bold=True)
         summary_layout.addWidget(summary_title)
         summary_layout.addWidget(make_label(
             f"{(config.get('type') or 'video').upper()}  ·  {config.get('quality') or ''}  ·  "
@@ -706,28 +692,28 @@ class QuickBatchContent(QFrame):
             color=T("text2"),
         ))
 
-        self.select_all = QCheckBox("Select all")
+        self.select_all = WrappingCheckBox("Select all")
         self.select_all.toggled.connect(self._toggle_all)
         layout.addWidget(self.select_all)
 
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.scroll.setMinimumHeight(140)
-        self.scroll.setMaximumHeight(300)
+        self.scroll.setMinimumHeight(D("modal_details_height"))
+        self.scroll.setMaximumHeight(D("scroll_max_height"))
         content = QWidget()
-        self.list_layout = QVBoxLayout(content)
-        self.list_layout.setSpacing(4)
+        self.list_layout = make_vbox(content)
+        self.list_layout.setSpacing(D("card_gap"))
         self.scroll.setWidget(content)
         layout.addWidget(self.scroll)
         for item in self.others:
             title = item.title or item.video_id
-            checkbox = QCheckBox(title if len(title) <= 36 else title[:33] + "…")
+            checkbox = WrappingCheckBox(title)
             checkbox.setToolTip(title)
             self.list_layout.addWidget(checkbox)
             self._checks.append((item, checkbox))
 
-        buttons = QHBoxLayout()
+        buttons = make_hbox()
         apply_button = make_btn(
             "Apply & Download", "btn_primary",
             callback=lambda _checked=False: self._apply(),
@@ -736,8 +722,8 @@ class QuickBatchContent(QFrame):
             "Only This One", "btn_secondary",
             callback=lambda _checked=False: self.only_requested.emit(),
         )
-        apply_button.setFixedHeight(38)
-        only_button.setFixedHeight(38)
+        apply_button.setMinimumHeight(D("control_height"))
+        only_button.setMinimumHeight(D("control_height"))
         buttons.addWidget(apply_button)
         buttons.addWidget(only_button)
         layout.addLayout(buttons)

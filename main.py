@@ -12,7 +12,7 @@ import sys
 
 def _ensure_pyside6():
     try:
-        import PySide6  # noqa: F401
+        __import__("PySide6")
     except ImportError:
         print("Installing PySide6…")
         try:
@@ -24,7 +24,7 @@ def _ensure_pyside6():
 
 def _ensure_ytdlp():
     try:
-        import yt_dlp  # noqa: F401
+        __import__("yt_dlp")
         return
     except ImportError:
         pass
@@ -55,12 +55,35 @@ def _ensure_ytdlp():
 def _run_gui() -> int:
     _ensure_pyside6()
 
-    from PySide6.QtCore import QLockFile
+    from PySide6.QtCore import QLockFile, Qt
     from PySide6.QtWidgets import QApplication, QMessageBox
 
+    # Qt 6 enables high-DPI scaling by default on Windows, but setting the
+    # attributes explicitly keeps 125% and 150% scaling consistent across
+    # supported PySide6 versions.  PassThrough avoids integer-only scaling.
+    for attribute in (
+        "AA_EnableHighDpiScaling",
+        "AA_UseHighDpiPixmaps",
+    ):
+        value = getattr(Qt.ApplicationAttribute, attribute, None)
+        if value is not None:
+            QApplication.setAttribute(value, True)
+    rounding_policy = getattr(Qt, "HighDpiScaleFactorRoundingPolicy", None)
+    if rounding_policy is not None:
+        QApplication.setHighDpiScaleFactorRoundingPolicy(
+            rounding_policy.PassThrough
+        )
+
     from src.app_utils import _excepthook, get_app_data_dir, setup_logging
+    from src.theme import D, load_inter_font, load_stylesheet
 
     app = QApplication.instance() or QApplication(sys.argv)
+    font_family = load_inter_font()
+    font = app.font()
+    font.setFamily(font_family)
+    font.setPixelSize(D("font_size_body"))
+    app.setFont(font)
+    app.setStyleSheet(load_stylesheet(font_family))
     app.setApplicationName("YouTube Downloader Pro")
     app.setOrganizationName("YTDLPro")
     setup_logging()

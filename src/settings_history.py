@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import List
 
 from .app_utils import atomic_write_json, get_app_data_dir
+from .text_utils import sanitize_history_data
 from .utils import (
     extract_facebook_id, extract_instagram_id, extract_pinterest_id, fmt_dur,
     get_download_dir, instagram_kind, is_facebook_url, is_instagram_url,
@@ -62,7 +63,7 @@ class Settings:
             "sub_langs":      ["en"],
             "embed_subs":     False,
             "convert_subs_srt": True,
-            "theme":          "obsidian",
+            "theme":          "glass",
             "playlist_max":   0,
             "playlist_start": 1,
             "prefer_playlist_folder": True,
@@ -146,7 +147,13 @@ class History:
                 with open(self._path, encoding="utf-8") as f:
                     data = json.load(f)
                 if isinstance(data, list):
-                    return [entry for entry in data[-1000:] if isinstance(entry, dict)]
+                    # Older history files may contain terminal colour codes.
+                    # Clean them at the persistence boundary as well as on add.
+                    return [
+                        sanitize_history_data(entry)
+                        for entry in data[-1000:]
+                        if isinstance(entry, dict)
+                    ]
             except Exception:
                 pass
         return []
@@ -160,9 +167,12 @@ class History:
             atomic_write_json(self._path, self._data)
 
     def add(self, entry: dict):
-        entry["timestamp"] = datetime.now().isoformat()
+        # History is a display/persistence boundary, not a download worker.
+        # Keep the technical error, but never persist terminal ANSI sequences.
+        clean_entry = sanitize_history_data(dict(entry))
+        clean_entry["timestamp"] = datetime.now().isoformat()
         with self._lock:
-            self._data.append(entry)
+            self._data.append(clean_entry)
         self.save()
 
     def get_all(self):
