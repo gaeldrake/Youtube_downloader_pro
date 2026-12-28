@@ -220,6 +220,20 @@ class ElidedLabel(QLabel):
             height = D("font_size_body") + 2 * D("space_4")
         return QSize(0, height)
 
+    def sizeHint(self):
+        """Reserve the full text width, not the currently elided width.
+
+        Otherwise a narrow initial layout can permanently shrink a label and
+        make later, longer status values appear truncated even when space is
+        available.  ``minimumSizeHint`` still allows genuine elision.
+        """
+        try:
+            hint = super().sizeHint()
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            hint = QSize(0, D("font_size_body"))
+        full_width = self.fontMetrics().horizontalAdvance(self._full_text)
+        return QSize(max(hint.width(), full_width), hint.height())
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._update_elided_text()
@@ -231,11 +245,14 @@ class ElidedLabel(QLabel):
         if not isinstance(width, int) or width <= 0:
             return
         try:
-            elided = self.fontMetrics().elidedText(
-                self._full_text,
-                Qt.TextElideMode.ElideRight,
-                width,
-            )
+            if self.fontMetrics().horizontalAdvance(self._full_text) <= width:
+                elided = self._full_text
+            else:
+                elided = self.fontMetrics().elidedText(
+                    self._full_text,
+                    Qt.TextElideMode.ElideRight,
+                    width,
+                )
         except (AttributeError, RuntimeError, TypeError, ValueError):
             # Lightweight Qt doubles may not implement font metrics.
             limit = max(1, width // 8 - 1)
@@ -331,7 +348,7 @@ def _qt_weight(weight: int):
 
 
 def apply_font(widget, variant: str = "body", size: Optional[int] = None, bold: bool = False):
-    """Apply Inter (or Segoe UI fallback) using pixel-based Qt sizes."""
+    """Apply the Segoe UI interface font using pixel-based Qt sizes."""
     size_key, weight_key = _FONT_VARIANTS.get(variant, _FONT_VARIANTS["body"])
     font = widget.font()
     font.setFamily(load_inter_font())
@@ -428,15 +445,27 @@ def _icon_metadata(widget):
     )
 
 
+def _icon_path(name: str) -> Path:
+    """Resolve legacy Lucide names and explicitly namespaced Material Symbols.
+
+    ``material:home`` keeps the two icon families unambiguous while allowing
+    the existing themed icon pipeline to tint and refresh SVG assets.
+    """
+    if name.startswith("material:"):
+        material_name = name.split(":", 1)[1]
+        return Path(ICON_DIR) / "material" / f"{material_name}.svg"
+    return Path(ICON_DIR) / f"{name}.svg"
+
+
 def _icon_pixmap(name: str, size: int, color: Optional[str] = None):
-    """Render and tint one Lucide SVG at the current device pixel ratio.
+    """Render and tint one SVG at the current device pixel ratio.
 
     PySide6 has exposed the composition enum under both ``SourceIn`` and
     ``CompositionMode_SourceIn`` across releases.  Resolving it explicitly is
     important: an enum lookup error while a painter is active can leave the
     paint device alive and crash the application during cleanup.
     """
-    path = Path(ICON_DIR) / f"{name}.svg"
+    path = _icon_path(name)
     if not path.is_file():
         return None
     painter = None
@@ -493,6 +522,8 @@ _FALLBACK_ICON_TEXT = {
 
 
 def _fallback_icon_text(name: str) -> str:
+    if name.startswith("material:"):
+        return name.split(":", 1)[1][:2].upper()
     return _FALLBACK_ICON_TEXT.get(name, name[:2].upper())
 
 
@@ -716,7 +747,7 @@ def make_icon(
     name: str, size: Optional[int] = None, parent=None,
     color: Optional[str] = None, color_key: Optional[str] = None,
 ) -> QLabel:
-    """Return a high-DPI Lucide SVG icon with a text fallback."""
+    """Return a high-DPI SVG icon with a text fallback."""
     label = QLabel(parent)
     label.setObjectName("icon")
     label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -944,7 +975,7 @@ class WrappingCheckBox(QCheckBox):
 
 
 class StatusMessage(QFrame):
-    """A transparent status row with a Lucide icon and a clean text label."""
+    """A transparent status row with an icon and a clean text label."""
 
     def __init__(
         self, text="", color=None, parent=None, icon="info",
@@ -986,12 +1017,22 @@ class StatusMessage(QFrame):
         set_color(self.text_label, color)
         status = semantic_color_key(color) or "info"
         self.setProperty("status", status)
-        icon = {
-            "success": "circle-check",
-            "warning": "triangle-alert",
-            "error": "circle-x",
-            "info": "info",
-        }.get(status, self._icon_name)
+        if self._icon_name.startswith("material:"):
+            icon = {
+                "success": "material:check_circle",
+                "warning": "material:warning",
+                "error": "material:error",
+                "info": "material:info",
+            }.get(status, self._icon_name)
+        else:
+            # The compact floating window shares this widget and retains its
+            # original Lucide status icons.
+            icon = {
+                "success": "circle-check",
+                "warning": "triangle-alert",
+                "error": "circle-x",
+                "info": "info",
+            }.get(status, self._icon_name)
         set_icon(self.icon_label, icon, D("icon_small"), color=color)
 
 
@@ -1158,7 +1199,7 @@ class GlassCard(QFrame):
 
 
 class ResponsiveCardGrid(QWidget):
-    """A QGridLayout card grid that switches from four to two columns."""
+    """A QGridLayout card grid that switches from three to two columns."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1268,27 +1309,53 @@ class ModalDialog(QDialog):
 
 
 class ErrorDetailsDialog(ModalDialog):
-    """Show a concise summary and the complete, ANSI-free technical error."""
+    """Show a French summary, full ANSI-free details and an optional retry."""
 
-    def __init__(self, title: str, error, parent=None, hint: str = ""):
-        super().__init__("Error Details", parent)
-        self.resize(720, 520)
+    def __init__(
+        self, title: str, error, parent=None, hint: str = "",
+        retry_callback=None,
+    ):
+        super().__init__("Détails de l’erreur", parent)
+        self.retry_callback = retry_callback
+        # A fixed 720×520 dialog is clipped on scaled logical screens.  Keep
+        # the normal desktop size, but cap it to the available work area.
+        self.setMinimumSize(360, 280)
+        screen = QApplication.primaryScreen()
+        available = screen.availableGeometry() if screen is not None else None
+        if available is not None:
+            width = min(720, max(360, available.width() - 2 * D("space_16")))
+            height = min(520, max(280, available.height() - 2 * D("space_16")))
+        else:
+            width, height = 720, 520
+        self.resize(width, height)
         layout = self._layout
+        layout.setContentsMargins(
+            D("space_12"), D("space_12"), D("space_12"), D("space_12"),
+        )
+        layout.setSpacing(D("space_4"))
 
-        title_label = make_label(title or "Unknown item", "card_title")
+        title_label = make_label(title or "Élément inconnu", "card_title")
         layout.addWidget(title_label)
-        layout.addWidget(make_label(display_error(error), color=T("error")))
+        summary = make_label(
+            display_error(error), "error_summary", color=T("error"),
+        )
+        summary.setObjectName("error_summary")
+        layout.addWidget(summary)
         layout.addWidget(sep())
+        layout.addWidget(make_label("Détails techniques", "caption"))
 
         details = QTextEdit()
         details.setObjectName("error_details")
+        details.setProperty("status", "error")
         details.setPlainText(technical_error(error))
         details.setReadOnly(True)
         try:
             details.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
         except (AttributeError, TypeError):
             pass
-        details.setMinimumHeight(D("modal_details_height"))
+        details.setMinimumHeight(
+            min(D("modal_details_height"), max(80, self.height() - 220))
+        )
         layout.addWidget(details, 1)
 
         if hint:
@@ -1297,15 +1364,33 @@ class ErrorDetailsDialog(ModalDialog):
 
         buttons = make_hbox()
         buttons.addStretch()
+        if retry_callback is not None:
+            retry = make_btn(
+                "Réessayer", "btn_primary", callback=self._retry,
+            )
+            retry.setObjectName("error_retry")
+            buttons.addWidget(retry)
         close = make_btn(
-            "Close", "btn_secondary", callback=self.accept,
+            "Fermer", "btn_secondary", callback=self.accept,
         )
+        close.setObjectName("error_close")
         buttons.addWidget(close)
         layout.addLayout(buttons)
 
+    def _retry(self):
+        try:
+            if self.retry_callback is not None:
+                self.retry_callback()
+        finally:
+            self.accept()
 
-def show_error_details(title: str, error, parent=None, hint: str = ""):
-    dialog = ErrorDetailsDialog(title, error, parent, hint)
+
+def show_error_details(
+    title: str, error, parent=None, hint: str = "", retry_callback=None,
+):
+    dialog = ErrorDetailsDialog(
+        title, error, parent, hint, retry_callback=retry_callback,
+    )
     dialog.exec()
     return dialog
 
@@ -1439,11 +1524,14 @@ class CircularProgress(QWidget):
 
 def empty_state(icon: str, title: str, subtitle: str = "", parent=None) -> QWidget:
     container = QWidget(parent)
+    container.setObjectName("empty_state")
+    container.setProperty("status", "empty")
     layout = QVBoxLayout(container)
     configure_layout(layout, margins=0, spacing="card_gap")
 
-    # Existing callers use short symbols; new callers can use Lucide names.
-    if (Path(ICON_DIR) / f"{icon}.svg").is_file():
+    # Existing callers use short symbols; new callers can use Lucide names or
+    # explicitly namespaced Material Symbols (for example ``material:home``).
+    if _icon_path(icon).is_file():
         icon_widget = make_icon(icon, D("icon_medium"))
     else:
         icon_widget = make_label(icon, "metric", variant="section")

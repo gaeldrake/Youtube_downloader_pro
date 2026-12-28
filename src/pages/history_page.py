@@ -33,9 +33,9 @@ class HistoryPage(QWidget):
         hdr.addWidget(make_label("Download History", "page_title", word_wrap=False))
         self.total_lbl = make_label("", color=T("text2"), word_wrap=False)
         hdr.addWidget(self.total_lbl)
-        export_btn = make_btn("Export CSV", "btn_secondary", callback=self._export_csv, icon="upload")
+        export_btn = make_btn("Export CSV", "btn_secondary", callback=self._export_csv, icon="material:upload")
         export_btn.setMinimumHeight(D("control_height")); hdr.addWidget(export_btn)
-        clear_btn = make_btn("Clear All", "btn_danger", callback=self._clear, icon="trash-2")
+        clear_btn = make_btn("Clear All", "btn_danger", callback=self._clear, icon="material:delete")
         clear_btn.setMinimumHeight(D("control_height")); hdr.addWidget(clear_btn)
         layout.addLayout(hdr)
 
@@ -65,7 +65,14 @@ class HistoryPage(QWidget):
     def refresh(self):
         while isinstance(self.list_layout.count(), int) and self.list_layout.count() > 0:
             item = self.list_layout.takeAt(0)
-            if item.widget(): item.widget().deleteLater()
+            widget = item.widget()
+            if widget is not None:
+                widget.hide()
+                try:
+                    widget.setParent(None)
+                except (AttributeError, RuntimeError, TypeError):
+                    pass
+                widget.deleteLater()
 
         entries = history.get_all()
         query = self.search.text()
@@ -95,7 +102,7 @@ class HistoryPage(QWidget):
         self.total_lbl.setText(f"{len(entries)} entries")
         if not entries:
             self.list_layout.addWidget(
-                empty_state("list", "No history found",
+                empty_state("material:list", "No history found",
                             "Your completed and failed downloads will appear here"))
             return
 
@@ -159,7 +166,7 @@ class HistoryPage(QWidget):
         )
         row.addWidget(timestamp_label)
 
-        redl_btn = make_btn("Redownload", "btn_secondary", icon="refresh-cw",
+        redl_btn = make_btn("Redownload", "btn_secondary", icon="material:refresh",
                             callback=lambda _, e=entry: self._redownload(e))
         redl_btn.setFixedHeight(D("control_height"))
         row.addWidget(redl_btn)

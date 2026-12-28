@@ -19,7 +19,7 @@ from .themes import T
 from .components import (
     WrappingCheckBox, apply_font, empty_state, make_btn, make_elided_label, make_label, sep,
     make_hbox, make_vbox, set_color, make_status_message, make_status_stripe,
-    make_line_edit, make_combo, set_qicon,
+    make_line_edit, make_combo, set_qicon, show_error_details,
 )
 from .text_utils import display_error
 
@@ -38,6 +38,18 @@ def _clear_layout(layout: QVBoxLayout):
         widget = entry.widget()
         if widget is not None:
             widget.deleteLater()
+
+
+def _compact_count(count: int) -> str:
+    """Keep very large queue counts readable in a 300 px counter."""
+    count = int(count or 0)
+    if count < 10_000:
+        return str(count)
+    if count < 100_000:
+        value = f"{count / 1000:.0f}k"
+    else:
+        value = f"{count / 1_000_000:.1f}M"
+    return value.replace(".0", "")
 
 
 def _header(
@@ -115,7 +127,9 @@ class QuickMainContent(QFrame):
         layout = make_vbox(self)
         margin = D("float_mini_margin")
         layout.setContentsMargins(margin, margin, margin, margin)
-        layout.setSpacing(D("space_8"))
+        # Four 30 px rows plus 10 px margins fit the compact reference
+        # window without sacrificing the Auto-download control.
+        layout.setSpacing(D("float_mini_spacing"))
         layout.addWidget(_header(
             "DOWNLOADER PRO",
             main_callback=self.main_requested.emit,
@@ -148,7 +162,15 @@ class QuickMainContent(QFrame):
         layout.addWidget(self._auto_download_button)
         self._update_auto_download_button(False)
 
-        self._status = make_status_message(color=T("text2"))
+        # A single-line elided label keeps feedback compact and stable.  The
+        # complete message remains available in the tooltip; the regular
+        # wrapping StatusMessage is used by the larger pages.
+        self._status = make_elided_label("", "status_message", color=T("text2"))
+        self._status.setFixedHeight(D("float_mini_status_height"))
+        self._status.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed,
+        )
+        self._status.setProperty("compact_float", True)
         self._status.setAlignment(Qt.AlignmentFlag.AlignCenter)
         # An empty status must not reserve a row and create empty space.
         self._status.hide()
@@ -160,13 +182,13 @@ class QuickMainContent(QFrame):
         )
 
         # Three equal columns keep the counters on one row at 300 px.  The
-        # border and margins are included in the calculation so the row fits.
-        row = make_hbox(spacing="space_8")
+        # border, margins and the two compact gaps are included in the calc.
+        row = make_hbox(spacing=D("float_mini_spacing"))
         counter_width = (
             D("float_mini_width")
             - 2 * D("float_mini_margin")
             - 2 * D("border_width")
-            - 2 * D("space_8")
+            - 2 * D("float_mini_spacing")
         ) // 3
         self._category_buttons: Dict[str, QPushButton] = {}
         for key, label, status in (
@@ -221,21 +243,19 @@ class QuickMainContent(QFrame):
         if not url:
             return
         if is_instagram_profile_url(url):
-            self._set_status("Profile URLs are not media; use the profile action", T("info"))
+            self._set_status("Utilisez l’action Profil.", T("info"))
             return
         if not validate_url(url):
-            self._set_status(
-                "Not a valid supported media URL — check the link and try again",
-                T("warning"),
-            )
+            self._set_status("URL non prise en charge.", T("warning"))
             return
         self._url_edit.clear()
-        self._set_status("Added to the queue", T("success"))
+        self._set_status("Ajouté à la file.", T("success"))
         self.url_submitted.emit(url)
 
     def _set_status(self, message: str, color: str):
         self._status_timer.stop()
         self._status.setText(message)
+        self._status.setToolTip(message)
         self._status.setVisible(bool(message))
         set_color(self._status, color)
         if message:
@@ -250,7 +270,10 @@ class QuickMainContent(QFrame):
         for key, button in self._category_buttons.items():
             count = counts.get(key, 0)
             label = key.capitalize()
-            button.setText(f"{label}  {count}")
+            full_text = f"{label}  {count}"
+            button.setText(f"{label}  {_compact_count(count)}")
+            button.setToolTip(full_text)
+            button.setAccessibleName(full_text)
             button.setProperty("active", count > 0)
             button.style().unpolish(button)
             button.style().polish(button)
@@ -318,6 +341,12 @@ class QuickCategoryContent(QFrame):
     def _make_card(self, item: LinkItem) -> QFrame:
         card = QFrame()
         card.setObjectName("card")
+        card.setProperty("status", {
+            LinkStatus.AVAILABLE: "success",
+            LinkStatus.FAILED: "error",
+            LinkStatus.PROCESSING: "loading",
+            LinkStatus.PENDING: "empty",
+        }.get(item.status, "empty"))
         row = make_hbox(card)
         row.setContentsMargins(D("card_padding"), D("card_padding"), D("card_padding"), D("card_padding"))
         row.setSpacing(D("space_8"))
@@ -371,9 +400,21 @@ class QuickCategoryContent(QFrame):
             select.setMinimumHeight(D("control_height"))
             actions.addWidget(select)
         if item.status == LinkStatus.FAILED:
-            retry = make_btn("RETRY", "btn_secondary", callback=lambda _, i=item: self.retry_requested.emit(i.video_id))
+            retry = make_btn("Réessayer", "btn_secondary", callback=lambda _, i=item: self.retry_requested.emit(i.video_id))
             retry.setMinimumHeight(D("control_height"))
             actions.addWidget(retry)
+            details = make_btn(
+                "", "btn_icon", icon="info",
+                callback=lambda _, i=item: show_error_details(
+                    i.title or i.url,
+                    i.error or "Erreur inconnue.",
+                    self,
+                    retry_callback=lambda: self.retry_requested.emit(i.video_id),
+                ),
+            )
+            details.setFixedSize(D("icon_button_size"), D("icon_button_size"))
+            details.setToolTip("Détails de l’erreur")
+            actions.addWidget(details)
         remove = make_btn("", "btn_icon", icon="x", callback=lambda _, i=item: self.remove_requested.emit(i.video_id))
         remove.setFixedSize(D("icon_button_size"), D("icon_button_size"))
         actions.addWidget(remove)

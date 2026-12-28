@@ -58,16 +58,8 @@ def _run_gui() -> int:
     from PySide6.QtCore import QLockFile, Qt
     from PySide6.QtWidgets import QApplication, QMessageBox
 
-    # Qt 6 enables high-DPI scaling by default on Windows, but setting the
-    # attributes explicitly keeps 125% and 150% scaling consistent across
-    # supported PySide6 versions.  PassThrough avoids integer-only scaling.
-    for attribute in (
-        "AA_EnableHighDpiScaling",
-        "AA_UseHighDpiPixmaps",
-    ):
-        value = getattr(Qt.ApplicationAttribute, attribute, None)
-        if value is not None:
-            QApplication.setAttribute(value, True)
+    # Qt 6 enables high-DPI scaling by default on Windows.  Keep PassThrough
+    # so 125% and 150% scaling are not forced to integer-only scaling.
     rounding_policy = getattr(Qt, "HighDpiScaleFactorRoundingPolicy", None)
     if rounding_policy is not None:
         QApplication.setHighDpiScaleFactorRoundingPolicy(
