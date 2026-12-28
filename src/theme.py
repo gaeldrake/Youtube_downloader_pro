@@ -27,30 +27,33 @@ STYLESHEET_PATH = Path(__file__).resolve().with_name("style.qss")
 # Exact palette supplied by the design review.  Keep semantic names as the
 # canonical API; the bg*/text*/accent* aliases below are for old pages.
 COLORS: Dict[str, str] = {
-    "background": "#0B0D12",
-    "surface": "#12151C",
-    "card": "#181C25",
-    "hover": "#202531",
-    "border": "#262C38",
-    "border_active": "#6C5CE7",
-    "text": "#F2F4F8",
-    "text_secondary": "#9AA3B2",
-    "text_disabled": "#5A6272",
-    "accent": "#6C5CE7",
-    "accent_hover": "#7D6FF0",
-    "accent_pressed": "#5A4BD1",
-    "success": "#22C55E",
-    "warning": "#F59E0B",
-    "error": "#EF4444",
-    # A dedicated, very dark red surface for FAILED badges.  It is intentionally
-    # separate from ``surface`` so an error can never inherit a green/success
-    # treatment through a shared pill rule.
-    "error_subtle": "#2A1115",
-    # Foregrounds are chosen from the supplied palette after contrast checks.
-    "on_accent": "#FFFFFF",
-    "on_accent_hover": "#0B0D12",
-    "on_accent_pressed": "#FFFFFF",
-    "on_status": "#0B0D12",
+    # Main-window design-review palette.  ``field`` and ``active_tab`` are
+    # explicit tokens so old pages and the new shell share the same colors.
+    "background": "#101014",
+    "surface": "#18181C",
+    "card": "#18181C",
+    "field": "#26262A",
+    "hover": "#26262A",
+    "active_tab": "#233633",
+    "border": "#2D2D30",
+    "border_active": "#63E2B7",
+    "text": "#E0E0E2",
+    "text_secondary": "#8E8E93",
+    "text_disabled": "#8E8E93",
+    "accent": "#63E2B7",
+    "accent_hover": "#63E2B7",
+    "accent_pressed": "#63E2B7",
+    "success": "#63E2B7",
+    "warning": "#F2C97D",
+    "alert": "#F2C97D",
+    "error": "#E88080",
+    # Status surfaces remain neutral; error text keeps its own semantic color.
+    "error_subtle": "#2D2D30",
+    # Dark foregrounds on the mint accent meet contrast without a gradient.
+    "on_accent": "#101014",
+    "on_accent_hover": "#101014",
+    "on_accent_pressed": "#101014",
+    "on_status": "#101014",
 }
 
 
@@ -60,6 +63,13 @@ SPACING: Dict[str, int] = {
     "space_12": 12,
     "space_16": 16,
     "space_24": 24,
+}
+
+
+# The compact floating window predates the five-step main-window rhythm and
+# still uses these two legacy metrics.  Keep them as compatibility tokens,
+# outside the canonical SPACING map, rather than adding new redesign spacing.
+_LEGACY_SPACING: Dict[str, int] = {
     "space_32": 32,
     "space_48": 48,
 }
@@ -67,6 +77,7 @@ SPACING: Dict[str, int] = {
 
 LAYOUT: Dict[str, int] = {
     **SPACING,
+    **_LEGACY_SPACING,
     "page_margin": 16,
     "page_margin_x": 16,
     "card_padding": 12,
@@ -78,13 +89,26 @@ LAYOUT: Dict[str, int] = {
     "settings_content_max_width": 560,
     "settings_label_width": 280,
     "settings_field_height": 32,
-    "window_width": 760,
-    "window_height": 520,
-    "window_min_width": 680,
-    "window_min_height": 460,
+    "window_width": 800,
+    "window_height": 540,
+    "window_min_width": 720,
+    "window_min_height": 480,
     "sidebar_width": 56,
     "sidebar_collapsed_width": 56,
-    "topbar_height": 48,
+    "topbar_height": 52,
+    "status_bar_height": 30,
+    "banner_height": 28,
+    "header_side_width": 190,
+    "nav_button_size": 34,
+    "nav_icon_gap": 8,
+    "nav_safety": 4,
+    "home_width": 440,
+    "home_field_height": 40,
+    "home_card_padding": 16,
+    "batch_editor_height": 72,
+    "recent_row_height": 40,
+    "recent_scroll_max_height": 104,
+    "tool_card_height": 140,
     "dialog_width": 640,
     "dialog_height": 560,
     "dialog_min_width": 480,
@@ -100,14 +124,16 @@ LAYOUT: Dict[str, int] = {
     "float_max_height": 900,
     "float_mini_width": 300,
     "float_mini_margin": 10,
-    "float_mini_header_height": 28,
+    "float_mini_spacing": 2,
+    "float_mini_header_height": 30,
     "float_mini_control_height": 30,
-    "float_mini_counter_height": 24,
+    "float_mini_counter_height": 30,
+    "float_mini_status_height": 20,
     "float_mini_icon_size": 14,
-    "float_mini_icon_button_size": 24,
+    "float_mini_icon_button_size": 30,
     "float_mini_title_size": 11,
     "float_mini_text_size": 12,
-    "float_mini_counter_text_size": 11,
+    "float_mini_counter_text_size": 10,
     "control_height": 32,
     "control_padding_x": 12,
     "table_row_height": 48,
@@ -118,7 +144,10 @@ LAYOUT: Dict[str, int] = {
     "icon_small": 16,
     "icon_medium": 18,
     "radius_control": 8,
-    "radius_card": 12,
+    "radius_pill": 16,
+    "radius_pill_large": 20,
+    "radius_nav": 17,
+    "radius_card": 8,
     "radius_modal": 16,
     "radius_indicator": 4,
     "radius_switch": 10,
@@ -129,8 +158,8 @@ LAYOUT: Dict[str, int] = {
     "progress_size": 32,
     "progress_thickness": 4,
     "grid_columns_wide": 3,
-    "grid_columns_narrow": 1,
-    "grid_breakpoint": 680,
+    "grid_columns_narrow": 2,
+    "grid_breakpoint": 720,
     "status_dot": 8,
     "status_dot_large": 12,
     "icon_button_size": 32,
@@ -156,12 +185,12 @@ LAYOUT: Dict[str, int] = {
 
 
 TYPOGRAPHY: Dict[str, int] = {
-    "font_size_title": 18,
-    "font_size_section": 18,
+    "font_size_title": 20,
+    "font_size_section": 14,
     "font_size_card": 13,
     "font_size_body": 13,
     "font_size_caption": 11,
-    "font_size_metric": 18,
+    "font_size_metric": 20,
     "font_weight_regular": 400,
     "font_weight_medium": 500,
     "font_weight_semibold": 600,
@@ -170,12 +199,12 @@ TYPOGRAPHY: Dict[str, int] = {
 
 
 EFFECTS: Dict[str, object] = {
-    "font_family": "Inter Variable",
+    "font_family": "Segoe UI",
     "font_fallback": "Segoe UI",
-    "font_family_qss": "'Inter Variable'",
-    "font_files": (
-        str(FONT_DIR / "InterVariable.ttf"),
-    ),
+    "font_family_qss": "'Segoe UI'",
+    # Segoe UI is the requested desktop UI font.  The bundled Inter asset is
+    # retained for old installations, but is no longer loaded into the UI.
+    "font_files": (),
     "icon_dir": str(ICON_DIR),
     "shadow_blur": 24,
     "shadow_offset": 8,
@@ -357,7 +386,6 @@ GLASS_THEME: Dict[str, object] = {
 # generated file and the Python tokens cannot drift apart.
 _QSS_TEMPLATE = Template(r"""
 QWidget {
-    background: transparent;
     color: $text;
     font-family: $font_family_qss;
     font-size: ${font_size_body}px;
@@ -368,7 +396,7 @@ QWidget {
 /* Only the main window owns the application-wide dark canvas.  In particular,
  * do not paint every QWidget: labels and layout containers must stay
  * transparent so cards and explicit surfaces retain their intended contrast. */
-QMainWindow {
+QMainWindow, #main_central, #main_stack {
     background: $background;
     color: $text;
 }
@@ -385,7 +413,7 @@ QFrame { background: transparent; border: none; }
 }
 #sidebar { border: none; border-right: ${border_width}px solid $border; }
 #topbar { border: none; border-bottom: ${border_width}px solid $border; }
-#card, #hero_card, #download_card, #float_win, #shortcut_overlay, #notification, #toast {
+#card, #hero_card, #download_card, #tool_card, #float_win, #shortcut_overlay, #notification, #toast {
     background: $card;
     border: ${border_width}px solid $border;
     border-radius: ${radius_card}px;
@@ -430,7 +458,24 @@ QFrame { background: transparent; border: none; }
     font-size: ${float_mini_text_size}px;
 }
 #float_win #status_tab[compact_float="true"] {
+    height: ${float_mini_counter_height}px;
+    padding: 0 1px;
+    border-radius: ${radius_control}px;
     font-size: ${float_mini_counter_text_size}px;
+}
+#float_win #quick_header[compact_float="true"] #btn_icon {
+    width: ${float_mini_icon_button_size}px;
+    height: ${float_mini_icon_button_size}px;
+    padding: 0;
+}
+#float_win #url_bar[compact_float="true"],
+#float_win #auto_download_button[compact_float="true"] {
+    height: ${float_mini_control_height}px;
+    padding: 0 8px;
+}
+#float_win #status_message[compact_float="true"] {
+    height: ${float_mini_status_height}px;
+    font-size: ${float_mini_text_size}px;
 }
 #page_title, #logo_title {
     font-size: ${font_size_title}px;
@@ -501,7 +546,7 @@ QLabel[status="accent_hover"] { color: $text_secondary; }
     background: $surface;
     color: $text_secondary;
     border: ${border_width}px solid $border;
-    border-radius: ${radius_control}px;
+    border-radius: ${radius_pill}px;
     padding: 0 ${control_padding_x}px;
     height: ${control_height}px;
     font-weight: $font_weight_semibold;
@@ -519,7 +564,7 @@ QLabel[status="accent_hover"] { color: $text_secondary; }
     background: $surface;
     color: $text_secondary;
     border: ${border_width}px solid $border;
-    border-radius: ${radius_control}px;
+    border-radius: ${radius_pill}px;
     padding: 0 ${control_padding_x}px;
     height: ${control_height}px;
     font-weight: $font_weight_semibold;
@@ -536,7 +581,7 @@ QPushButton {
     background: $surface;
     color: $text;
     border: ${border_width}px solid $border;
-    border-radius: ${radius_control}px;
+    border-radius: ${radius_pill}px;
     padding: 0 ${control_padding_x}px;
     height: ${control_height}px;
     font-size: ${font_size_body}px;
@@ -582,7 +627,7 @@ QPushButton:disabled { background: $surface; color: $text_disabled; border-color
     background: transparent;
     color: $text_secondary;
     border: ${border_width}px solid transparent;
-    border-radius: ${radius_control}px;
+    border-radius: ${radius_pill}px;
     padding: 0;
     width: ${control_height}px;
     height: ${control_height}px;
@@ -595,7 +640,7 @@ QPushButton:disabled { background: $surface; color: $text_disabled; border-color
 }
 
 QLineEdit, QComboBox {
-    background: $surface;
+    background: $field;
     color: $text;
     border: ${border_width}px solid $border;
     border-radius: ${radius_control}px;
@@ -607,7 +652,7 @@ QLineEdit, QComboBox {
     selection-color: $on_accent;
 }
 QTextEdit {
-    background: $surface;
+    background: $field;
     color: $text;
     border: ${border_width}px solid $border;
     border-radius: ${radius_control}px;
@@ -669,7 +714,17 @@ QCheckBox#switch::indicator:hover { border-color: $border_active; }
 QCheckBox#switch::indicator:pressed { background: $hover; }
 QCheckBox#switch::indicator:disabled { background: $surface; border-color: $border; }
 
-QScrollArea { background: transparent; border: none; }
+QScrollArea { background: $background; border: none; }
+QScrollArea > QWidget { background: $background; }
+QAbstractScrollArea > QWidget#qt_scrollarea_viewport {
+    background: $background;
+    color: $text;
+}
+QAbstractScrollArea > QWidget#qt_scrollarea_viewport > QWidget {
+    background: $background;
+    color: $text;
+}
+QScrollBar { background: transparent; border: none; }
 QScrollBar:vertical { background: transparent; width: ${scrollbar_width}px; border-radius: ${radius_progress}px; }
 QScrollBar::handle:vertical { background: $border; border-radius: ${radius_progress}px; min-height: ${space_32}px; }
 QScrollBar::handle:vertical:hover { background: $border_active; }
@@ -721,6 +776,7 @@ QTabBar::tab {
 }
 QTabBar::tab:selected { background: $accent; color: $on_accent; border-color: $accent; }
 QTabBar::tab:hover:!selected { background: $hover; color: $text; }
+QTabBar::tab:pressed { background: $card; }
 QTabBar::tab:focus { border: ${focus_width}px solid $border_active; }
 QTabBar::tab:disabled { color: $text_disabled; }
 
@@ -734,6 +790,25 @@ QProgressBar {
     color: transparent;
 }
 QProgressBar::chunk { background: $accent; border-radius: ${radius_progress}px; }
+QProgressBar:disabled { background: $surface; color: $text_disabled; }
+QProgressBar[status="loading"]::chunk { background: $warning; }
+QProgressBar[status="error"]::chunk { background: $error; }
+QProgressBar[status="success"]::chunk { background: $success; }
+
+/* Semantic states shared by cards, fields and feedback labels. */
+QLabel[status="loading"] { color: $warning; }
+QLabel[status="empty"] { color: $text_secondary; }
+QLineEdit[status="loading"], QTextEdit[status="loading"], QComboBox[status="loading"],
+QPushButton[status="loading"] { border-color: $border_active; color: $text_secondary; }
+QLineEdit[status="error"], QTextEdit[status="error"], QComboBox[status="error"],
+QPushButton[status="error"] { border-color: $error; color: $error; }
+QLineEdit[status="success"], QTextEdit[status="success"], QComboBox[status="success"],
+QPushButton[status="success"] { border-color: $success; color: $success; }
+#card[status="loading"], #hover_card[status="loading"] { border-color: $border_active; }
+#card[status="empty"], #hover_card[status="empty"] { border-color: $border; }
+#card[status="error"], #hover_card[status="error"] { border-color: $error; }
+#card[status="success"], #hover_card[status="success"] { border-color: $success; }
+#empty_state #card_title { color: $text_secondary; }
 QToolTip {
     background: $card;
     color: $text;
@@ -758,7 +833,7 @@ QMessageBox { background: $surface; color: $text; }
 #pill_success, #pill_warning, #pill_error, #pill_info, #pill_playlist {
     background: $surface;
     border: ${border_width}px solid $border;
-    border-radius: ${radius_card}px;
+    border-radius: ${radius_pill}px;
     padding: ${space_4}px ${space_8}px;
     font-size: ${font_size_caption}px;
     font-weight: $font_weight_medium;
@@ -769,7 +844,7 @@ QMessageBox { background: $surface; color: $text; }
 #pill_info { color: $info; border-color: $border_active; }
 #pill_playlist { color: $text_secondary; border-color: $border_active; }
 #url_bar {
-    background: $surface;
+    background: $field;
     border: ${border_width}px solid $border;
     border-radius: ${radius_control}px;
     color: $text;
@@ -799,6 +874,12 @@ QMessageBox { background: $surface; color: $text; }
 #banner[status="warning"] { color: $warning; border-bottom-color: $warning; }
 #banner[status="error"] { color: $error; border-bottom-color: $error; }
 #banner[status="info"] { color: $info; border-bottom-color: $border_active; }
+#banner[compact="true"] {
+    padding: 0 12px;
+    min-height: 28px;
+    max-height: 28px;
+}
+#banner[compact="true"] #banner_text { font-size: ${font_size_body}px; }
 #notification_success, #toast_success, #toast[status="success"], #notification[status="success"] { border-color: $success; }
 #notification_warning, #toast_warning, #toast[status="warning"], #notification[status="warning"] { border-color: $warning; }
 #notification_error, #toast_error, #toast[status="error"], #notification[status="error"] { border-color: $error; }
@@ -808,7 +889,288 @@ QMessageBox { background: $surface; color: $text; }
 #notification:pressed, #toast:pressed { background: $surface; }
 #notification:focus, #toast:focus { border: ${focus_width}px solid $border_active; }
 #notification:disabled, #toast:disabled { color: $text_disabled; border-color: $border; }
-#start_scroll, #float_content_scroll { background: transparent; border: none; }
+#start_scroll, #home_scroll, #float_content_scroll { background: transparent; border: none; }
+
+/* Main-window redesign: flat surfaces, mint accents and pill controls. */
+#main_header {
+    background: $surface;
+    border: none;
+    border-bottom: ${border_width}px solid $border;
+}
+#main_header #brand_name {
+    background: transparent;
+    color: $text;
+    font-size: ${font_size_section}px;
+    font-weight: $font_weight_semibold;
+}
+#main_header #logo_sub {
+    color: $text_secondary;
+    font-size: ${font_size_caption}px;
+}
+#main_header #brand_logo { background: transparent; }
+#main_header #nav_btn, #main_header #nav_btn_active {
+    background: transparent;
+    border: none;
+    border-radius: ${radius_nav}px;
+    color: $text_secondary;
+    padding: 0;
+    height: ${nav_button_size}px;
+    font-size: ${font_size_body}px;
+    font-weight: $font_weight_medium;
+    text-align: center;
+}
+#main_header #nav_btn:hover { background: $hover; color: $text; }
+#main_header #nav_btn_active {
+    background: $active_tab;
+    color: $text;
+    padding: 0 12px;
+    font-weight: $font_weight_semibold;
+}
+#main_header #nav_btn_active:hover { background: $active_tab; color: $text; }
+#main_header #nav_btn:focus, #main_header #nav_btn_active:focus {
+    border: ${focus_width}px solid $accent;
+}
+#main_header #header_settings, #main_header #header_language {
+    background: transparent;
+    color: $text_secondary;
+    border: none;
+    border-radius: ${radius_nav}px;
+    padding: 0;
+    width: ${nav_button_size}px;
+    height: ${nav_button_size}px;
+}
+#main_header #header_settings:hover,
+#main_header #header_settings[active="true"],
+#main_header #header_language:hover {
+    background: $active_tab;
+    color: $accent;
+}
+#main_header #header_settings:focus, #main_header #header_language:focus {
+    border: ${focus_width}px solid $accent;
+}
+
+#main_status_bar {
+    background: $surface;
+    border: none;
+    border-top: ${border_width}px solid $border;
+}
+#main_status_bar QLabel {
+    background: transparent;
+    color: $text_secondary;
+    font-size: ${font_size_caption}px;
+}
+#main_status_bar #status_downloads { color: $accent; }
+#main_status_bar #status_speed { color: $text_secondary; }
+#main_status_bar #status_tasks { color: $text_secondary; }
+
+#tool_card:hover { border-color: $border_active; }
+#tool_card #section_title { color: $text; font-size: ${font_size_section}px; }
+#tool_card #btn_secondary { border-radius: ${radius_pill}px; }
+#tools_scroll, #tools_content { background: transparent; }
+
+#home_card {
+    background: $card;
+    border: ${border_width}px solid $border;
+    border-radius: ${radius_card}px;
+}
+#home_card #page_title {
+    color: $text;
+    font-size: ${font_size_title}px;
+    font-weight: $font_weight_semibold;
+}
+#home_card #page_subtitle {
+    color: $text_secondary;
+    font-size: ${font_size_body}px;
+}
+#home_card #home_url {
+    background: $field;
+    color: $text;
+    border: ${border_width}px solid $border;
+    border-radius: ${radius_control}px;
+    height: ${home_field_height}px;
+    padding: 0 12px;
+    font-size: ${font_size_body}px;
+}
+#home_card #home_url:focus { border: ${focus_width}px solid $accent; }
+#home_card #home_url::placeholder { color: $text_secondary; }
+#home_card #batch_edit {
+    background: $field;
+    color: $text;
+    border: ${border_width}px solid $border;
+    border-radius: ${radius_control}px;
+    padding: 8px 12px;
+    font-size: ${font_size_body}px;
+}
+#home_card #batch_edit:focus { border: ${focus_width}px solid $accent; }
+#home_card #home_download {
+    background: $accent;
+    color: $on_accent;
+    border: ${border_width}px solid $accent;
+    border-radius: ${radius_pill_large}px;
+    height: ${home_field_height}px;
+    padding: 0 16px;
+    font-size: ${font_size_body}px;
+    font-weight: $font_weight_semibold;
+}
+#home_card #home_download:hover { background: $accent; color: $on_accent; }
+#home_card #home_download:pressed { background: $accent_pressed; color: $on_accent_pressed; }
+#home_card #home_download:focus { border: ${focus_width}px solid $text; }
+#home_card #home_download:disabled {
+    background: $surface;
+    color: $text_disabled;
+    border-color: $border;
+}
+#home_card #home_action, #home_card #mode_button, #home_card #mode_button_active {
+    background: $field;
+    color: $text;
+    border: ${border_width}px solid $border;
+    border-radius: ${radius_pill}px;
+    height: 32px;
+    padding: 0 12px;
+    font-size: ${font_size_body}px;
+    font-weight: $font_weight_medium;
+}
+#home_card #home_action:hover, #home_card #mode_button:hover {
+    background: $hover;
+    border-color: $accent;
+    color: $text;
+}
+#home_card #mode_button_active {
+    background: $active_tab;
+    color: $accent;
+    border-color: $accent;
+}
+#home_card #mode_button_active:hover { background: $active_tab; color: $accent; }
+#home_card #home_action:focus, #home_card #mode_button:focus,
+#home_card #mode_button_active:focus { border: ${focus_width}px solid $accent; }
+#home_card #recent_downloads_title {
+    color: $text_secondary;
+    font-size: ${font_size_section}px;
+    font-weight: $font_weight_semibold;
+}
+#home_card #stat_counter { color: $text_secondary; font-size: ${font_size_body}px; }
+#home_card #recent_download_row {
+    background: $surface;
+    border: ${border_width}px solid $border;
+    border-radius: ${radius_card}px;
+}
+#home_card #status_message { background: transparent; border: none; }
+
+/* Interaction and semantic-state matrix.
+ * Dynamic ``status`` properties are polished by ``set_color`` and by the
+ * page refresh methods.  Keep these rules last so a semantic state is not
+ * accidentally hidden by an older, less specific component rule.
+ */
+QLabel:disabled { color: $text_disabled; }
+QLabel[status="loading"] { color: $warning; }
+QLabel[status="empty"] { color: $text_secondary; }
+QLabel[status="error"] { color: $error; }
+QLabel[status="success"] { color: $success; }
+
+QPushButton[status="loading"],
+QLineEdit[status="loading"], QTextEdit[status="loading"],
+QComboBox[status="loading"], QListWidget[status="loading"],
+QTableWidget[status="loading"] {
+    border-color: $border_active;
+    color: $text_secondary;
+}
+QPushButton[status="empty"],
+QLineEdit[status="empty"], QTextEdit[status="empty"],
+QComboBox[status="empty"], QListWidget[status="empty"],
+QTableWidget[status="empty"] {
+    border-color: $border;
+    color: $text_secondary;
+}
+QPushButton[status="error"],
+QLineEdit[status="error"], QTextEdit[status="error"],
+QComboBox[status="error"], QListWidget[status="error"],
+QTableWidget[status="error"] {
+    border-color: $error;
+    color: $error;
+}
+QPushButton[status="success"],
+QLineEdit[status="success"], QTextEdit[status="success"],
+QComboBox[status="success"], QListWidget[status="success"],
+QTableWidget[status="success"] {
+    border-color: $success;
+    color: $success;
+}
+
+QCheckBox, QRadioButton { color: $text; }
+QCheckBox:pressed, QRadioButton:pressed { color: $text; }
+QCheckBox:disabled::indicator, QRadioButton:disabled::indicator {
+    background: $surface;
+    border-color: $border;
+}
+QCheckBox[status="loading"], QRadioButton[status="loading"],
+QCheckBox[status="empty"], QRadioButton[status="empty"],
+QCheckBox[status="error"], QRadioButton[status="error"],
+QCheckBox[status="success"], QRadioButton[status="success"] {
+    color: $text_secondary;
+}
+QCheckBox[status="loading"]::indicator, QRadioButton[status="loading"]::indicator,
+QCheckBox[status="empty"]::indicator, QRadioButton[status="empty"]::indicator {
+    border-color: $border_active;
+}
+QCheckBox[status="error"]::indicator, QRadioButton[status="error"]::indicator {
+    border-color: $error;
+}
+QCheckBox[status="success"]::indicator, QRadioButton[status="success"]::indicator {
+    border-color: $success;
+}
+
+QTabBar[status="loading"]::tab { border-color: $border_active; color: $warning; }
+QTabBar[status="empty"]::tab { border-color: $border; color: $text_secondary; }
+QTabBar[status="error"]::tab { border-color: $error; color: $error; }
+QTabBar[status="success"]::tab { border-color: $success; color: $success; }
+QTabBar::tab:focus { outline: none; }
+
+QProgressBar[status="empty"] { background: $surface; }
+QProgressBar[status="loading"]::chunk { background: $warning; }
+QProgressBar[status="error"]::chunk { background: $error; }
+QProgressBar[status="success"]::chunk { background: $success; }
+
+QFrame[status="loading"] { border-color: $border_active; color: $warning; }
+QFrame[status="empty"] { border-color: $border; color: $text_secondary; }
+QFrame[status="error"] { border-color: $error; color: $error; }
+QFrame[status="success"] { border-color: $success; color: $success; }
+#card[status="loading"], #hover_card[status="loading"],
+#download_card[status="loading"], #tool_card[status="loading"],
+#home_card[status="loading"], #recent_download_row[status="loading"] {
+    border-color: $border_active;
+}
+#card[status="empty"], #hover_card[status="empty"],
+#download_card[status="empty"], #tool_card[status="empty"],
+#home_card[status="empty"], #recent_download_row[status="empty"] {
+    border-color: $border;
+}
+#card[status="error"], #hover_card[status="error"],
+#download_card[status="error"], #tool_card[status="error"],
+#home_card[status="error"], #recent_download_row[status="error"] {
+    border-color: $error;
+}
+#card[status="success"], #hover_card[status="success"],
+#download_card[status="success"], #tool_card[status="success"],
+#home_card[status="success"], #recent_download_row[status="success"] {
+    border-color: $success;
+}
+#empty_state[status="empty"] #card_title { color: $text_secondary; }
+#notification[status="loading"], #toast[status="loading"] { border-color: $warning; }
+#notification[status="empty"], #toast[status="empty"] { border-color: $border; }
+#notification[status="error"], #toast[status="error"] { border-color: $error; }
+#notification[status="success"], #toast[status="success"] { border-color: $success; }
+
+QComboBox QAbstractItemView::item:hover { background: $hover; color: $text; }
+QComboBox QAbstractItemView::item:pressed { background: $surface; color: $text; }
+QComboBox QAbstractItemView::item:disabled { color: $text_disabled; }
+QMenu::item:pressed { background: $surface; }
+QMenu::item:focus { background: $hover; color: $text; }
+QScrollBar[status="loading"]::handle:vertical,
+QScrollBar[status="loading"]::handle:horizontal { background: $warning; }
+QScrollBar[status="error"]::handle:vertical,
+QScrollBar[status="error"]::handle:horizontal { background: $error; }
+QScrollBar[status="success"]::handle:vertical,
+QScrollBar[status="success"]::handle:horizontal { background: $success; }
 """)
 
 
@@ -829,8 +1191,8 @@ def build_theme_stylesheet(values: Dict[str, object]) -> str:
 def build_glass_stylesheet(font_family: Optional[str] = None) -> str:
     """Return QSS generated from :data:`GLASS_THEME`.
 
-    ``font_family`` is the family actually loaded by QFontDatabase, including
-    the Segoe UI fallback when the bundled font cannot be loaded.
+    ``font_family`` is the selected interface family (Segoe UI for the
+    redesigned desktop interface).
     """
     values = dict(GLASS_THEME)
     if font_family:
@@ -956,6 +1318,10 @@ def legacy_theme_values(palette: Dict[str, str]) -> Dict[str, object]:
         "audio": palette.get("audio", accent_hover),
         "playlist": palette.get("playlist", accent),
     })
+    # New shell tokens must follow legacy palettes too; otherwise selecting an
+    # old theme would leave Glass-green fields and active tabs in the UI.
+    values["field"] = values["hover"]
+    values["active_tab"] = _mix_colors(values["card"], accent, 0.18)
 
     # A single dark-red surface does not work on both dark and light cards.
     # Derive it from a neutral base, then keep every textual status readable.
@@ -977,6 +1343,7 @@ def legacy_theme_values(palette: Dict[str, str]) -> Dict[str, object]:
     values["error"] = _ensure_contrast(
         values["error"], values["error_subtle"], values["text"],
     )
+    values["alert"] = values["warning"]
     values["on_status"] = _contrast_foreground(values["error"])
     # Keep compatibility aliases synchronized with the normalized values.
     values["text2"] = values["text_secondary"]
@@ -1008,17 +1375,18 @@ def load_stylesheet(font_family: Optional[str] = None) -> str:
 
     The checked-in QSS is the runtime artifact; generation remains available
     as a fallback if an installation does not include that file.  Passing the
-    family returned by :func:`load_inter_font` also preserves the Segoe UI
-    fallback when the bundled font cannot be loaded.
+    family returned by :func:`load_inter_font` keeps the QSS font consistent
+    with the selected interface family.
     """
     family = font_family
     try:
         qss = STYLESHEET_PATH.read_text(encoding="utf-8")
     except OSError:
         return build_glass_stylesheet(family or load_inter_font())
-    if family and family != "Inter Variable":
+    if family:
         escaped = family.replace("\\", "\\\\").replace("'", "\\'")
         qss = qss.replace("'Inter Variable'", f"'{escaped}'")
+        qss = qss.replace("'Segoe UI'", f"'{escaped}'")
     return qss
 
 
@@ -1027,38 +1395,14 @@ _FONT_FAMILY = "Segoe UI"
 
 
 def load_inter_font() -> str:
-    """Load the bundled Inter TTF with QFontDatabase and return its family.
+    """Return the application UI font family.
 
-    Segoe UI remains the fallback when Qt is unavailable, the font is missing,
-    or the platform cannot load the font.  Successful loads are idempotent;
-    a failed early attempt can be retried after Qt is initialized.
+    The historical function name is kept for API compatibility with the
+    floating-window and component modules.  The redesigned interface uses
+    Segoe UI directly; Qt performs its normal platform fallback on systems
+    where that font is not installed.
     """
-    global _FONT_LOADED, _FONT_FAMILY
-    if _FONT_LOADED:
-        return _FONT_FAMILY
-    try:
-        from PySide6.QtGui import QFontDatabase
-
-        loaded_ids = []
-        for filename in EFFECTS["font_files"]:
-            path = Path(filename)
-            if not path.is_file():
-                continue
-            font_id = QFontDatabase.addApplicationFont(str(path))
-            if isinstance(font_id, int) and font_id >= 0:
-                loaded_ids.append(font_id)
-        if loaded_ids:
-            families = QFontDatabase.applicationFontFamilies(loaded_ids[0])
-            if isinstance(families, (list, tuple)) and families:
-                _FONT_FAMILY = str(families[0])
-            else:
-                _FONT_FAMILY = "Segoe UI"
-            _FONT_LOADED = True
-        else:
-            _FONT_FAMILY = "Segoe UI"
-    except (ImportError, OSError, RuntimeError, TypeError, ValueError):
-        _FONT_FAMILY = "Segoe UI"
-    return _FONT_FAMILY
+    return "Segoe UI"
 
 
 def D(key: str):

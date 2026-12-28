@@ -3,7 +3,10 @@ from pathlib import Path
 from typing import List, Optional
 
 from PySide6.QtCore import QEvent, QSettings, Qt, QPoint, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QDragEnterEvent, QDropEvent, QKeySequence, QShortcut
+from PySide6.QtGui import (
+    QColor, QDesktopServices, QDragEnterEvent, QDropEvent, QKeySequence,
+    QPalette, QShortcut,
+)
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QDialog, QFrame,
     QLayout, QMainWindow, QMenu, QMessageBox, QProgressBar,
@@ -18,13 +21,17 @@ from .dialogs.shortcut_overlay import ShortcutOverlay
 from .download_manager import DLItem, download_manager
 from .link_queue import LinkItem, LinkStatus, link_queue
 from .views import HistoryPage, PendingPage, QueuePage, SettingsPage, StartPage
+from .pages.tools_page import ToolsPage
 from .quick_window_pages import (
     PinterestOptionsContent, QuickBatchContent, QuickCategoryContent,
     QuickMainContent, QuickOptionsContent,
 )
 from .settings_history import build_config, config_for_link, settings
-from .theme import D, load_inter_font
+from .theme import D, load_inter_font, load_stylesheet
 from .themes import T, build_stylesheet
+from .main_ui import (
+    APP_NAME, APP_VERSION, NAV_ITEMS, CompactBanner, MainHeader, MainStatusBar,
+)
 from .components import (
     make_btn, make_label, set_qicon,
     refresh_icon, refresh_theme_icons, sep, make_hbox, make_vbox, set_color,
@@ -525,7 +532,9 @@ class FloatWindow(QWidget):
             return
         active = download_manager.stats()["active"]
         if active > 0:
-            self._content_widget._set_status(f"{active} download(s) in progress", T("info"))
+            self._content_widget._set_status(
+                f"{active} téléchargement(s) en cours…", T("info")
+            )
         else:
             self._content_widget._set_status("", T("text2"))
         self._resize_to_content()
@@ -1225,8 +1234,15 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         _themes.CURRENT_THEME = settings.get("theme", "glass")
-        self.setWindowTitle("YouTube Downloader Pro")
+        self.setWindowTitle(APP_NAME)
         self._window_settings = QSettings("YTDLPro", "YouTube Downloader Pro")
+        saved_language = self._window_settings.value("ui/language", "fr")
+        self._ui_language = (
+            "en" if str(saved_language).lower().startswith("en") else "fr"
+        )
+        app = QApplication.instance()
+        if app is not None:
+            app.setApplicationVersion(APP_VERSION)
         self.setMinimumSize(D("window_min_width"), D("window_min_height"))
         self.resize(D("window_width"), D("window_height"))
         self.setAcceptDrops(True)
@@ -1327,11 +1343,19 @@ class MainWindow(QMainWindow):
             available = screen.availableGeometry() if screen is not None else None
             if available is None:
                 return
-            max_x = available.x() + max(0, available.width() - self.width())
-            max_y = available.y() + max(0, available.height() - self.height())
-            x = max(available.x(), min(self.x(), max_x))
-            y = max(available.y(), min(self.y(), max_y))
-            self.move(x, y)
+            x = self.x()
+            y = self.y()
+            # Do not destroy a user's saved position merely because a small
+            # screen cannot contain the whole window.  Clamp axes that fit;
+            # leave an oversized window's coordinate untouched instead.
+            if self.width() <= available.width():
+                max_x = available.x() + available.width() - self.width()
+                x = max(available.x(), min(x, max_x))
+            if self.height() <= available.height():
+                max_y = available.y() + available.height() - self.height()
+                y = max(available.y(), min(y, max_y))
+            if x != self.x() or y != self.y():
+                self.move(x, y)
         except (AttributeError, RuntimeError, TypeError, ValueError):
             pass
 
@@ -1379,7 +1403,31 @@ class MainWindow(QMainWindow):
         font.setFamily(family)
         font.setPixelSize(D("font_size_body"))
         app.setFont(font)
-        app.setStyleSheet(build_stylesheet(theme_key, family))
+        # Qt widgets that are intentionally transparent still need a dark
+        # native palette.  This avoids a white scroll viewport without adding
+        # the forbidden global ``QWidget { background: ... }`` QSS rule.
+        palette = app.palette()
+        for role, key in (
+            (QPalette.ColorRole.Window, "background"),
+            (QPalette.ColorRole.WindowText, "text"),
+            (QPalette.ColorRole.Base, "background"),
+            (QPalette.ColorRole.AlternateBase, "card"),
+            (QPalette.ColorRole.Text, "text"),
+            (QPalette.ColorRole.Button, "surface"),
+            (QPalette.ColorRole.ButtonText, "text"),
+            (QPalette.ColorRole.Highlight, "accent"),
+            (QPalette.ColorRole.HighlightedText, "on_accent"),
+            (QPalette.ColorRole.ToolTipBase, "card"),
+            (QPalette.ColorRole.ToolTipText, "text"),
+        ):
+            palette.setColor(role, QColor(T(key)))
+        app.setPalette(palette)
+        if theme_key == "glass":
+            # Use the checked-in design artifact at runtime.  Legacy palettes
+            # still use their compatibility generator.
+            app.setStyleSheet(load_stylesheet(family))
+        else:
+            app.setStyleSheet(build_stylesheet(theme_key, family))
         refresh_theme_icons()
         tray = getattr(self, "_tray", None)
         if tray is not None:
@@ -1387,10 +1435,30 @@ class MainWindow(QMainWindow):
 
     def _build(self):
         central = QWidget()
+        central.setObjectName("main_central")
         self.setCentralWidget(central)
-        outer_v = make_vbox(central)
-        outer_v.setContentsMargins(0, 0, 0, 0)
-        outer_v.setSpacing(0)
+        outer_v = make_vbox(central, margins=0, spacing=0)
+
+        # The header is the only navigation chrome in the redesigned main
+        # window.  The floating window and all page managers remain intact.
+        self._header = MainHeader(
+            navigate=self._navigate,
+            show_tools=self._show_tools,
+            show_settings=lambda: self._navigate("settings"),
+            language=self._ui_language,
+        )
+        self._header.language_selected.connect(self._change_ui_language)
+        outer_v.addWidget(self._header)
+        self._nav_btns = self._header.nav_buttons
+        self._nav_icons = self._header.nav_icons
+        self._nav_labels = self._header.nav_labels
+        self._nav_shortcuts = self._header.nav_shortcuts
+        self._nav_items = [
+            (pid, icon, label, shortcut)
+            for pid, label, icon, shortcut in NAV_ITEMS
+        ]
+        self._plus_button = None
+        self._sidebar_collapse_button = None
 
         self._banner_container = make_vbox()
         self._banner_container.setContentsMargins(0, 0, 0, 0)
@@ -1398,59 +1466,10 @@ class MainWindow(QMainWindow):
         outer_v.addLayout(self._banner_container)
         self._build_dependency_banners()
 
-        topbar = QFrame()
-        topbar.setObjectName("topbar")
-        topbar.setFixedHeight(D("topbar_height"))
-        top_layout = make_hbox(
-            topbar,
-            margins=("page_margin", "space_8", "page_margin", "space_8"),
-            spacing="space_8",
-        )
-        top_layout.addWidget(make_label(
-            "YouTube Downloader Pro", "section_title", word_wrap=False,
-        ))
-        top_layout.addStretch()
-        plus_btn = make_btn("Plus", "btn_secondary")
-        plus_btn.setToolTip("Batch import and Instagram profile")
-        plus_btn.clicked.connect(
-            lambda _checked=False, button=plus_btn: self._show_plus_menu(button)
-        )
-        self._plus_button = plus_btn
-        top_layout.addWidget(plus_btn)
-        self._sidebar_collapse_button = None
-        outer_v.addWidget(topbar)
-
-        root = make_hbox()
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
-        outer_v.addLayout(root)
-
-        sidebar = QWidget()
-        sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(D("sidebar_width"))
-        self._sidebar = sidebar
-        self._sidebar_collapsed = True
-        sidebar.setProperty("collapsed", True)
-        sb_layout = make_vbox(sidebar)
-        sb_layout.setContentsMargins(D("space_8"), D("space_8"), D("space_8"), D("space_8"))
-        sb_layout.setSpacing(D("space_8"))
-
-        nav_items = [
-            ("start",    "plus", "Download", "Ctrl+1"),
-            ("pending",  "list", "Pending",  "Ctrl+2"),
-            ("queue",    "download", "Queue", "Ctrl+3"),
-            ("history",  "history", "History", "Ctrl+4"),
-            ("settings", "settings", "Settings", "Ctrl+5"),
-        ]
-        self._nav_items = nav_items
-        self._nav_icons = {pid: icon for pid, icon, _label, _shortcut in nav_items}
-        self._nav_labels = {pid: label for pid, _icon, label, _shortcut in nav_items}
-
-        self._nav_btns = {}
         self._stack = QStackedWidget()
-        # A stacked widget otherwise takes the largest minimum size of all
-        # five pages, even when only Start is visible.  Let the compact shell
-        # shrink and let each page's scrolling area handle overflow.
+        self._stack.setObjectName("main_stack")
+        # Let each existing page's scrolling area handle overflow instead of
+        # letting the largest page force the main window to grow.
         self._stack.setMinimumSize(0, 0)
         self._stack.setSizePolicy(
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored,
@@ -1461,66 +1480,65 @@ class MainWindow(QMainWindow):
             "start":    StartPage(),
             "pending":  PendingPage(),
             "queue":    QueuePage(),
+            "tools":    ToolsPage(
+                actions={
+                    "batch": self._open_batch_import,
+                    "profile": self._open_profile,
+                    "history": lambda: self._navigate("history"),
+                    "float_window": self._toggle_float,
+                    "health": self._show_health_check,
+                    "shortcuts": self._show_shortcuts,
+                    "settings": lambda: self._navigate("settings"),
+                    "exit": self._on_exit,
+                },
+                language=self._ui_language,
+            ),
             "history":  HistoryPage(),
             "settings": settings_page,
         }
         self._pages["start"].open_float_requested.connect(self._open_float_window)
+        self._pages["start"].history_requested.connect(
+            lambda: self._navigate("history")
+        )
         for page in self._pages.values():
             page.setMinimumSize(0, 0)
             page.setSizePolicy(
                 QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored,
             )
             self._stack.addWidget(page)
+        outer_v.addWidget(self._stack, 1)
 
-        for pid, icon, label, shortcut in nav_items:
-            btn = make_btn(
-                "",
-                "nav_btn",
-                callback=lambda _checked=False, p=pid: self._navigate(p),
-                icon=icon,
-            )
-            btn.setFixedSize(D("icon_button_size"), D("control_height"))
-            btn.setToolTip(f"{label} ({shortcut})")
-            btn.setProperty("collapsed", True)
-            sb_layout.addWidget(btn)
-            self._nav_btns[pid] = btn
-
-        sb_layout.addStretch()
-
-        # Keep the status models for tooltips and background updates, but do
-        # not spend horizontal space on text in the icon rail.
-        self.link_status = make_label("", color=T("text3"))
-        self.link_status.hide()
-        self.dl_status = make_label("", color=T("text3"))
-        self.dl_status.hide()
-
-        more_btn = make_btn("", "btn_icon", icon="more-horizontal")
-        more_btn.setFixedSize(D("icon_button_size"), D("control_height"))
-        more_btn.setToolTip("More actions")
-        more_btn.clicked.connect(
-            lambda _checked=False, button=more_btn: self._show_more_menu(button)
-        )
-        sb_layout.addWidget(more_btn)
-        self._sidebar_aux_widgets = []
-
-        root.addWidget(sidebar)
-        root.addWidget(self._stack, 1)
+        self._status_bar = MainStatusBar(language=self._ui_language)
+        self.dl_status = self._status_bar.downloads_label
+        self.speed_status = self._status_bar.speed_label
+        self.link_status = self._status_bar.tasks_label
+        outer_v.addWidget(self._status_bar)
         self._navigate("start")
 
     def _build_dependency_banners(self):
+        # Keep dependency feedback visible without letting two long, wrapped
+        # notices consume the small-window home layout.  The complete text,
+        # including installation guidance, remains available in the tooltip.
+        messages = []
+        color = T("warning")
         if not check_ffmpeg():
-            self._banner_container.addWidget(self._make_banner(
-                "FFmpeg not found — merging, MP3 conversion and thumbnail embedding will fail. "
-                "Install it and add it to your PATH.", T("error")))
+            messages.append(
+                "FFmpeg manquant — la fusion, la conversion MP3 et les miniatures "
+                "peuvent échouer. Installez-le et ajoutez-le au PATH."
+            )
+            color = T("error")
         if not check_deno():
-            self._banner_container.addWidget(self._make_banner(
-                "Deno runtime not found — some YouTube downloads may fail. "
-                f"Install with: {install_hint_deno()}", T("warning")))
+            messages.append(
+                "Deno manquant — certains téléchargements YouTube peuvent échouer. "
+                f"Installation : {install_hint_deno()}"
+            )
+        if messages:
+            self._banner_container.addWidget(
+                self._make_banner(" · ".join(messages), color)
+            )
 
     def _make_banner(self, text: str, color: str) -> QWidget:
-        return make_status_message(
-            text, color, object_name="banner",
-        )
+        return CompactBanner(text, color, self)
 
     def _setup_shortcuts(self):
         page_ids = ["start", "pending", "queue", "history", "settings"]
@@ -1533,6 +1551,7 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+D"), self).activated.connect(self._dl_all_available)
         QShortcut(QKeySequence("Ctrl+R"), self).activated.connect(self._retry_all)
         QShortcut(QKeySequence("Ctrl+Shift+C"), self).activated.connect(self._confirm_cancel_all)
+        QShortcut(QKeySequence("Ctrl+6"), self).activated.connect(self._show_tools)
         QShortcut(QKeySequence("?"), self).activated.connect(self._show_shortcuts)
 
     def _focus_url_bar(self):
@@ -1564,13 +1583,45 @@ class MainWindow(QMainWindow):
         ) == QMessageBox.StandardButton.Yes:
             download_manager.cancel_all()
 
+    def _show_tools(self):
+        """Open the real Outils page (also used by Ctrl+6)."""
+        self._navigate("tools")
+
+    def _open_batch_import(self):
+        self._navigate("start")
+        self._pages["start"].show_batch_import_dialog()
+
+    def _open_profile(self):
+        self._navigate("start")
+        self._pages["start"]._download_profile()
+
+    def _change_ui_language(self, language: str):
+        """Persist and apply the shell language without touching media settings."""
+        self._ui_language = "en" if str(language).lower().startswith("en") else "fr"
+        self._window_settings.setValue("ui/language", self._ui_language)
+        self._window_settings.sync()
+        self._header.set_language(self._ui_language)
+        self._status_bar.set_language(self._ui_language)
+        self._pages["tools"].set_language(self._ui_language)
+        self._update_sidebar_status()
+
     def _show_more_menu(self, button):
         menu = QMenu(self)
-        menu.addAction("Float Window", self._toggle_float)
-        menu.addAction("Health Check", self._show_health_check)
-        menu.addAction("Keyboard Shortcuts", self._show_shortcuts)
+        start_page = self._pages["start"]
+        batch_action = menu.addAction("Import par lot")
+        batch_action.triggered.connect(
+            lambda: start_page.show_batch_import_dialog()
+        )
+        profile_action = menu.addAction("Profil Instagram…")
+        profile_action.triggered.connect(
+            lambda: start_page._download_profile()
+        )
         menu.addSeparator()
-        menu.addAction("Exit", self._on_exit)
+        menu.addAction("Fenêtre flottante", self._toggle_float)
+        menu.addAction("Contrôle de santé", self._show_health_check)
+        menu.addAction("Raccourcis clavier", self._show_shortcuts)
+        menu.addSeparator()
+        menu.addAction("Quitter", self._on_exit)
         menu.exec(button.mapToGlobal(QPoint(0, button.height())))
 
     def _show_plus_menu(self, button):
@@ -1593,77 +1644,81 @@ class MainWindow(QMainWindow):
     def _navigate(self, page_id: str):
         page = self._pages[page_id]
         self._stack.setCurrentWidget(page)
-        if page_id == "start":
+        if page_id in {"start", "history", "pending", "queue", "tools"}:
             page.refresh()
-        elif page_id == "history":
-            page.refresh()
-        elif page_id == "pending":
-            page.refresh()
-        elif page_id == "queue":
-            page.refresh()
-        for pid, btn in self._nav_btns.items():
-            btn.setObjectName("nav_btn_active" if pid == page_id else "nav_btn")
-            btn.style().unpolish(btn)
-            btn.style().polish(btn)
+        self._header.set_active(page_id if page_id in self._nav_btns else "")
+        self._header.set_settings_active(page_id == "settings")
 
     def _on_theme_change(self, theme_key: str):
         self._apply_theme(theme_key)
 
-    def _toggle_sidebar(self, _checked=False):
-        """Keep the compact icon rail; there is no expanded text mode."""
-        self._sidebar_collapsed = True
-        self._sidebar.setFixedWidth(D("sidebar_width"))
-        self._sidebar.setProperty("collapsed", True)
-        self._sidebar.style().unpolish(self._sidebar)
-        self._sidebar.style().polish(self._sidebar)
-        for pid, button in self._nav_btns.items():
-            button.setProperty("collapsed", True)
-            button.style().unpolish(button)
-            button.style().polish(button)
-        self._update_sidebar_status()
-
     def _update_sidebar_status(self):
+        """Refresh real queue/download values in the 30 px status strip.
+
+        The historical method name is retained for existing signal callers,
+        but there is no sidebar anymore.  Status updates must never replace
+        the active navigation label with a count or truncate its text.
+        """
         try:
             lc = link_queue.counts()
-            if lc["pending"] > 0:
-                self.link_status.setText(f"Links: {lc['pending']} fetching, {lc['available']} ready")
-                set_color(self.link_status, T('warning'))
-            elif lc["available"] > 0:
-                self.link_status.setText(f"Links: {lc['available']} ready")
-                set_color(self.link_status, T('success'))
-            else:
-                self.link_status.setText("Links: None")
-                set_color(self.link_status, T('text3'))
-
-            av = lc["available"]
-            nav_text = self._nav_labels["pending"] + (f" ({av})" if av else "")
-            self._nav_btns["pending"].setToolTip(f"{nav_text} (Ctrl+2)")
-            if not getattr(self, "_sidebar_collapsed", True):
-                self._nav_btns["pending"].setText(nav_text)
-
             ds = download_manager.stats()
-            if ds["active"] > 0:
-                self.dl_status.setText(f"Downloads: {ds['active']} active")
-                set_color(self.dl_status, T('accent'))
-                nav_text = f"{self._nav_labels['queue']} ({ds['active']})"
-            elif ds["pending"] > 0 or ds["paused"] > 0:
-                states = []
-                if ds["pending"]:
-                    states.append(f"{ds['pending']} queued")
-                if ds["paused"]:
-                    states.append(f"{ds['paused']} paused")
-                self.dl_status.setText("Downloads: " + ", ".join(states))
-                set_color(self.dl_status, T('warning'))
-                nav_text = f"{self._nav_labels['queue']} ({ds['pending'] + ds['paused']})"
-            else:
-                self.dl_status.setText("Downloads: Ready")
-                set_color(self.dl_status, T('success'))
-                nav_text = self._nav_labels["queue"]
-            self._nav_btns["queue"].setToolTip(f"{nav_text} (Ctrl+3)")
-            if not getattr(self, "_sidebar_collapsed", True):
-                self._nav_btns["queue"].setText(nav_text)
+            items = download_manager.get_all()
         except Exception:
-            pass
+            return
+
+        active_items = [
+            item for item in items
+            if item.status in ("downloading", "processing")
+        ]
+        speeds = list(dict.fromkeys(
+            str(item.speed) for item in active_items if item.speed
+        ))
+        speed = " · ".join(speeds) if speeds else "—"
+        language = getattr(self._status_bar, "_language", "fr")
+        download_tasks = ds["active"] + ds["pending"] + ds["paused"]
+        # Failed links are a review category, not an active task.  Keep the
+        # status strip focused on work that still needs attention.
+        link_tasks = lc["pending"] + lc["available"]
+        if language == "en":
+            downloads_full = (
+                f"Downloads: {ds['active']} active · {ds['pending']} queued · "
+                f"{ds['paused']} paused"
+            )
+            downloads = f"Downloads: {ds['active']} active · {ds['pending']} queued"
+            speed_text = f"Speed: {speed}"
+            tasks = f"Tasks: {download_tasks} DL / {link_tasks} links"
+        else:
+            downloads_full = (
+                f"Téléchargements : {ds['active']} actifs · {ds['pending']} en file · "
+                f"{ds['paused']} en pause"
+            )
+            downloads = f"Téléchargements : {ds['active']} actifs · {ds['pending']} en file"
+            speed_text = f"Vitesse : {speed}"
+            tasks = f"Tâches : {download_tasks} DL / {link_tasks} liens"
+        self._status_bar.set_values(downloads, speed_text, tasks)
+        # The complete paused count and any elided text remain available on
+        # hover without sacrificing the one-line 30 px status strip.
+        self.dl_status.setToolTip(downloads_full)
+
+        available = lc["available"]
+        pending_links = lc["pending"]
+        if language == "en":
+            pending_tooltip = (
+                f"{self._nav_labels['pending']} — {available} ready, "
+                f"{pending_links} processing"
+            )
+        else:
+            pending_tooltip = (
+                f"{self._nav_labels['pending']} — {available} prêt(s), "
+                f"{pending_links} en analyse"
+            )
+        self._header.set_nav_tooltip("pending", pending_tooltip)
+        queue_count = ds["active"] + ds["pending"] + ds["paused"]
+        self._header.set_nav_tooltip(
+            "queue", f"{self._nav_labels['queue']} — {queue_count} tâche(s)"
+            if language != "en"
+            else f"{self._nav_labels['queue']} — {queue_count} task(s)"
+        )
 
     def _show_health_check(self):
         from .startup_check import HealthCheckDialog

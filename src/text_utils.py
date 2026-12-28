@@ -11,7 +11,8 @@ from typing import Any
 
 
 CONNECTION_ERROR_MESSAGE = "Connexion au serveur impossible. Réessayez."
-DISPLAY_ERROR_MAX_LENGTH = 240
+GENERIC_ERROR_MESSAGE = "Une erreur est survenue. Consultez les détails."
+DISPLAY_ERROR_MAX_LENGTH = 160
 
 # CSI (including SGR colour codes), OSC, and the remaining two-byte escape
 # sequences.  The second expression also handles logs which have already lost
@@ -60,7 +61,7 @@ def technical_error(value: Any) -> str:
     """Return the complete, ANSI-free detail intended for a Details dialog."""
 
     cleaned = strip_ansi(value).strip()
-    return cleaned or "Unknown error"
+    return cleaned or "Erreur inconnue"
 
 
 def is_connection_error(value: Any) -> bool:
@@ -70,23 +71,30 @@ def is_connection_error(value: Any) -> bool:
 
 
 def display_error(value: Any) -> str:
-    """Return one concise, ANSI-free line for cards and status messages.
+    """Return a short French summary without terminal escape sequences.
 
-    Connection failures have one consistent French message.  Other errors keep
-    their first meaningful line; the complete cleaned text remains available
-    through :func:`technical_error` in the Details dialog.
+    The complete cleaned technical text is deliberately kept in
+    :func:`technical_error` for the details dialog.  Unknown technical errors
+    therefore never leak an English traceback into a compact status label.
     """
 
     cleaned = technical_error(value)
-    if is_connection_error(cleaned):
+    lower = cleaned.lower()
+    if is_connection_error(cleaned) or "timeout" in lower:
         return CONNECTION_ERROR_MESSAGE
-    first_line = next(
-        (line.strip() for line in cleaned.splitlines() if line.strip()),
-        "Unknown error",
-    )
-    if len(first_line) > DISPLAY_ERROR_MAX_LENGTH:
-        return first_line[:DISPLAY_ERROR_MAX_LENGTH - 1].rstrip() + "…"
-    return first_line
+    if "cancel" in lower or "annul" in lower:
+        return "Opération annulée."
+    if "ffmpeg" in lower:
+        return "FFmpeg est requis pour cette opération."
+    if "permission" in lower or "access denied" in lower:
+        return "Accès refusé. Vérifiez les droits du dossier."
+    if "disk space" in lower or "no space left" in lower:
+        return "Espace disque insuffisant."
+    if "url" in lower and any(
+        word in lower for word in ("invalid", "unsupported", "not supported")
+    ):
+        return "URL non prise en charge. Vérifiez le lien."
+    return GENERIC_ERROR_MESSAGE
 
 
 def sanitize_history_data(value: Any) -> Any:
@@ -105,6 +113,7 @@ def sanitize_history_data(value: Any) -> Any:
 
 __all__ = [
     "CONNECTION_ERROR_MESSAGE",
+    "GENERIC_ERROR_MESSAGE",
     "DISPLAY_ERROR_MAX_LENGTH",
     "display_error",
     "is_connection_error",

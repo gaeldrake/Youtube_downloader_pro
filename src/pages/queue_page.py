@@ -20,6 +20,35 @@ from ..text_utils import display_error
 from ..utils import fmt_bytes, fmt_elapsed
 
 
+def _retry_download_item(item: DLItem):
+    """Requeue only the failed item whose details dialog was opened.
+
+    The existing business manager intentionally exposes only ``retry_failed``
+    for the global Ctrl+R action.  This small presentation adapter uses its
+    lock and pending queue to preserve the other failed entries; the manager
+    module itself remains untouched.
+    """
+    manager = download_manager
+    with manager._lock:
+        failed_item = next(
+            (candidate for candidate in manager._failed if candidate.id == item.id),
+            None,
+        )
+        if failed_item is None:
+            return
+        manager._failed.remove(failed_item)
+        failed_item.status = "pending"
+        failed_item.progress = 0
+        failed_item.error = ""
+        failed_item.processing_started_at = None
+        failed_item.retry_count = 0
+        failed_item.next_retry_at = None
+        manager._pending.append(failed_item)
+    manager._dispatch()
+    manager._persist_queue()
+    manager.updated.emit()
+
+
 class QueuePage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -46,12 +75,12 @@ class QueuePage(QWidget):
         btn_row.setSpacing(D("space_8"))
         for txt, obj, cb in [
             ("Clear Completed", "btn_secondary", download_manager.clear_completed),
-            ("Retry Failed  (Ctrl+R)", "btn_secondary", download_manager.retry_failed),
+            ("Réessayer les échecs  (Ctrl+R)", "btn_secondary", download_manager.retry_failed),
             ("Cancel All  (Ctrl+Shift+C)", "btn_danger", self._confirm_cancel),
         ]:
             b = make_btn(txt, obj, callback=cb); b.setMinimumHeight(D("control_height")); btn_row.addWidget(b)
         refresh_btn = make_btn(
-            "", "btn_icon", callback=lambda _checked=False: self.refresh(), icon="refresh-cw")
+            "", "btn_icon", callback=lambda _checked=False: self.refresh(), icon="material:refresh")
         refresh_btn.setToolTip("Refresh (F5)")
         refresh_btn.setFixedSize(D("icon_button_size"), D("icon_button_size"))
         btn_row.addWidget(refresh_btn)
@@ -98,8 +127,15 @@ class QueuePage(QWidget):
 
     def _rebuild(self, items: List[DLItem]):
         while isinstance(self.list_layout.count(), int) and self.list_layout.count() > 0:
-            it = self.list_layout.takeAt(0)
-            if it.widget(): it.widget().deleteLater()
+            item = self.list_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.hide()
+                try:
+                    widget.setParent(None)
+                except (AttributeError, RuntimeError, TypeError):
+                    pass
+                widget.deleteLater()
 
         st = download_manager.stats()
         self.stats_lbl.setText(
@@ -108,7 +144,7 @@ class QueuePage(QWidget):
 
         if not items:
             self.list_layout.addWidget(
-                empty_state("download", "Queue is empty",
+                empty_state("material:download", "Queue is empty",
                             "Downloaded files appear here once you start a download"))
             return
 
@@ -117,11 +153,18 @@ class QueuePage(QWidget):
 
     def _make_card(self, item: DLItem) -> QFrame:
         card = QFrame(); card.setObjectName("card")
+        state = {
+            "downloading": "loading", "processing": "loading",
+            "retry_wait": "loading", "completed": "success",
+            "failed": "error", "cancelled": "error",
+        }.get(item.status, "empty")
+        card.setProperty("status", state)
         main = make_vbox(card)
         main.setContentsMargins(D("card_padding"), D("card_padding"), D("card_padding"), D("card_padding")); main.setSpacing(D("space_8"))
 
         top = make_hbox()
         progress = CircularProgress(size=D("progress_size"))
+        progress.setProperty("status", state)
         progress_color = {
             "downloading": T("accent"), "processing": T("warning"),
             "paused": T("warning"), "completed": T("success"),
@@ -163,13 +206,13 @@ class QueuePage(QWidget):
             badges.addWidget(pill("IMAGE", "info"))
 
         if item.status == "downloading":
-            pause_btn = make_btn("", "btn_icon", icon="pause",
+            pause_btn = make_btn("", "btn_icon", icon="material:pause",
                                  callback=lambda _, i=item: download_manager.pause(i.id))
             pause_btn.setFixedSize(D("icon_button_size"), D("icon_button_size")); pause_btn.setToolTip("Pause")
             top.addWidget(pause_btn)
 
         if item.status in ("downloading", "processing", "pending", "retry_wait"):
-            cancel_btn = make_btn("", "btn_icon", icon="x",
+            cancel_btn = make_btn("", "btn_icon", icon="material:close",
                                   callback=lambda _, i=item: download_manager.cancel(i.id))
             cancel_btn.setFixedSize(D("icon_button_size"), D("icon_button_size")); top.addWidget(cancel_btn)
 
@@ -178,6 +221,7 @@ class QueuePage(QWidget):
 
         if item.status in ("downloading", "processing"):
             pb = QProgressBar(); pb.setValue(int(item.progress)); pb.setFixedHeight(D("progress_thickness"))
+            pb.setProperty("status", state)
             main.addWidget(pb)
 
             info_row = make_hbox()
@@ -200,11 +244,11 @@ class QueuePage(QWidget):
         elif item.status == "paused":
             info_row = make_hbox()
             info_row.addWidget(make_label(f"Paused at {item.progress:.1f}%", color=T("warning")))
-            resume_btn = make_btn("Resume", "btn_secondary", icon="play",
+            resume_btn = make_btn("Resume", "btn_secondary", icon="material:play_arrow",
                                   callback=lambda _, i=item: download_manager.resume(i.id))
             resume_btn.setMinimumHeight(D("control_height"))
             info_row.addWidget(resume_btn)
-            cancel_btn = make_btn("Cancel", "btn_secondary", icon="x",
+            cancel_btn = make_btn("Cancel", "btn_secondary", icon="material:close",
                                   callback=lambda _, i=item: download_manager.cancel(i.id))
             cancel_btn.setMinimumHeight(D("control_height"))
             info_row.addWidget(cancel_btn)
@@ -237,12 +281,12 @@ class QueuePage(QWidget):
                 f"{str(display_type).upper()}  {cfg.get('quality','')}  {str(cfg.get('format','')).upper()}",
                 color=T("text2")))
             info_row.addStretch()
-            open_btn = make_btn("Folder", "btn_secondary", icon="folder-open",
+            open_btn = make_btn("Folder", "btn_secondary", icon="material:folder_open",
                                 callback=lambda _, i=item: self._open_folder(i))
             open_btn.setMinimumHeight(D("control_height"))
             info_row.addWidget(open_btn)
             if item.final_path:
-                play_btn = make_btn("Play", "btn_secondary", icon="play",
+                play_btn = make_btn("Play", "btn_secondary", icon="material:play_arrow",
                                     callback=lambda _, i=item: self._play_file(i))
                 play_btn.setMinimumHeight(D("control_height"))
                 info_row.addWidget(play_btn)
@@ -256,7 +300,7 @@ class QueuePage(QWidget):
             err_row.addWidget(err_lbl, 1)
             if item.error:
                 detail_btn = make_btn(
-                    "Details", "btn_secondary",
+                    "Détails", "btn_secondary",
                     callback=lambda _, i=item: self._show_error_detail(i),
                 )
                 err_row.addWidget(detail_btn)
@@ -275,10 +319,11 @@ class QueuePage(QWidget):
     def _show_error_detail(self, item: DLItem):
         show_error_details(
             item.title or item.url,
-            item.error or "No details.",
+            item.error or "Erreur inconnue.",
             self,
             hint=(
-                "Make sure FFmpeg is installed and in your PATH for merging "
-                "and thumbnail embedding."
+                "Vérifiez que FFmpeg est installé et accessible dans le PATH "
+                "pour la fusion et les miniatures."
             ),
+            retry_callback=lambda: _retry_download_item(item),
         )

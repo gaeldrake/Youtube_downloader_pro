@@ -53,17 +53,17 @@ class PendingPage(QWidget):
             tab_row.addWidget(btn); self.tab_btns[tab_id] = btn
 
         self.dl_all_btn = make_btn("Download All  (Ctrl+D)", "btn_primary",
-                                   callback=self._download_all, icon="download")
+                                   callback=self._download_all, icon="material:download")
         self.dl_all_btn.setMinimumHeight(D("control_height")); tab_row.addWidget(self.dl_all_btn)
 
-        retry_btn = make_btn("Retry All  (Ctrl+R)", "btn_secondary",
-                             callback=link_queue.retry_all_failed, icon="refresh-cw")
+        retry_btn = make_btn("Réessayer tous  (Ctrl+R)", "btn_secondary",
+                             callback=link_queue.retry_all_failed, icon="material:refresh")
         retry_btn.setMinimumHeight(D("control_height")); tab_row.addWidget(retry_btn)
 
-        clear_btn = make_btn("Clear Tab", "btn_secondary", callback=self._clear_tab, icon="x")
+        clear_btn = make_btn("Clear Tab", "btn_secondary", callback=self._clear_tab, icon="material:close")
         clear_btn.setMinimumHeight(D("control_height")); tab_row.addWidget(clear_btn)
         refresh_btn = make_btn(
-            "", "btn_icon", callback=lambda _checked=False: self.refresh(), icon="refresh-cw")
+            "", "btn_icon", callback=lambda _checked=False: self.refresh(), icon="material:refresh")
         refresh_btn.setToolTip("Refresh (F5)")
         refresh_btn.setFixedSize(D("icon_button_size"), D("icon_button_size")); tab_row.addWidget(refresh_btn)
         layout.addLayout(tab_row)
@@ -88,7 +88,16 @@ class PendingPage(QWidget):
     def refresh(self):
         while isinstance(self.list_layout.count(), int) and self.list_layout.count() > 0:
             item = self.list_layout.takeAt(0)
-            if item.widget(): item.widget().deleteLater()
+            widget = item.widget()
+            if widget is not None:
+                # Hide immediately: deleteLater alone can leave an old empty
+                # state visible while a refresh rebuilds in the same event turn.
+                widget.hide()
+                try:
+                    widget.setParent(None)
+                except (AttributeError, RuntimeError, TypeError):
+                    pass
+                widget.deleteLater()
 
         counts = link_queue.counts()
         self.counts_lbl.setText(
@@ -110,11 +119,11 @@ class PendingPage(QWidget):
 
         if not items:
             msgs = {
-                "available":  ("list", "No media ready",
+                "available":  ("material:list", "No media ready",
                                "Paste a supported media URL on the Start page to begin"),
-                "processing": ("loader-circle", "No links are being processed",
+                "processing": ("material:sync", "No links are being processed",
                                "Add a URL on the Start page"),
-                "failed":     ("circle-x", "No failed links",
+                "failed":     ("material:cancel", "No failed links",
                                "All links processed successfully"),
             }
             icon, title, sub = msgs[tab]
@@ -126,6 +135,12 @@ class PendingPage(QWidget):
 
     def _make_card(self, item: LinkItem) -> QFrame:
         card = QFrame(); card.setObjectName("card")
+        card.setProperty("status", {
+            LinkStatus.AVAILABLE: "success",
+            LinkStatus.FAILED: "error",
+            LinkStatus.PROCESSING: "loading",
+            LinkStatus.PENDING: "empty",
+        }.get(item.status, "empty"))
         row  = make_hbox(card)
         row.setContentsMargins(D("card_padding"), D("card_padding"), D("card_padding"), D("card_padding")); row.setSpacing(D("space_12"))
 
@@ -186,7 +201,7 @@ class PendingPage(QWidget):
         info.addWidget(make_label(" · ".join(meta_parts), color=meta_color))
         if item.status == LinkStatus.FAILED:
             info.addWidget(make_status_message(
-                display_error(item.error), T("error"),
+                display_error(item.error), T("error"), icon="material:info",
             ))
         info.addLayout(badges)
         row.addLayout(info, 1)
@@ -211,15 +226,15 @@ class PendingPage(QWidget):
             dl_btn.setMinimumHeight(D("control_height")); row.addWidget(dl_btn)
 
         if item.status == LinkStatus.FAILED:
-            retry_btn = make_btn("Retry", "btn_secondary",
+            retry_btn = make_btn("Réessayer", "btn_secondary",
                                  callback=lambda _, i=item: link_queue.retry(i.video_id))
             retry_btn.setMinimumHeight(D("control_height")); row.addWidget(retry_btn)
 
-            detail_btn = make_btn("Details", "btn_secondary",
+            detail_btn = make_btn("Détails", "btn_secondary",
                                   callback=lambda _, i=item: self._show_error_detail(i))
             detail_btn.setMinimumHeight(D("control_height")); row.addWidget(detail_btn)
 
-        rm_btn = make_btn("", "btn_icon", icon="x",
+        rm_btn = make_btn("", "btn_icon", icon="material:close",
                           callback=lambda _, i=item: link_queue.remove(i.video_id))
         rm_btn.setFixedSize(D("icon_button_size"), D("icon_button_size")); rm_btn.setToolTip("Remove")
         row.addWidget(rm_btn)
@@ -228,8 +243,9 @@ class PendingPage(QWidget):
     def _show_error_detail(self, item: LinkItem):
         show_error_details(
             item.title or item.url,
-            item.error or "No details available.",
+            item.error or "Erreur inconnue.",
             self,
+            retry_callback=lambda: link_queue.retry(item.video_id),
         )
 
     def _download_item(self, item: LinkItem, config: dict = None):

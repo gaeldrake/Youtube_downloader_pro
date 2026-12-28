@@ -425,6 +425,9 @@ class SettingsPage(QWidget):
     def _update_yt_dlp(self):
         self._update_btn.setEnabled(False)
         self._update_btn.setText("Updating…")
+        self._update_btn.setProperty("status", "loading")
+        self._update_btn.style().unpolish(self._update_btn)
+        self._update_btn.style().polish(self._update_btn)
 
         def worker():
             try:
@@ -439,6 +442,9 @@ class SettingsPage(QWidget):
     def _on_update_done(self, ok: bool, msg: str):
         self._update_btn.setEnabled(True)
         self._update_btn.setText("Update yt-dlp")
+        self._update_btn.setProperty("status", "success" if ok else "error")
+        self._update_btn.style().unpolish(self._update_btn)
+        self._update_btn.style().polish(self._update_btn)
         if ok:
             QMessageBox.information(self, "Update", msg)
         else:

@@ -49,7 +49,7 @@ class ShortcutOverlay(QDialog):
         hdr = make_hbox()
         hdr.addWidget(make_label("Keyboard Shortcuts", "card_title", bold=True))
         hdr.addStretch()
-        close = make_btn("", "btn_icon", icon="x", callback=self.close)
+        close = make_btn("", "btn_icon", icon="material:close", callback=self.close)
         close.setFixedSize(D("icon_button_size"), D("icon_button_size"))
         hdr.addWidget(close)
         layout.addLayout(hdr)
