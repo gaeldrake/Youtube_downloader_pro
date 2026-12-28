@@ -9,7 +9,7 @@ from typing import Dict, List
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QFrame, QPushButton, QScrollArea, QVBoxLayout, QWidget,
+    QFrame, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from .link_queue import LinkItem, LinkStatus, link_queue
@@ -17,9 +17,9 @@ from .settings_history import build_config, settings
 from .theme import D
 from .themes import T
 from .components import (
-    FlowLayout, WrappingCheckBox, empty_state, make_btn, make_elided_label, make_label, sep,
+    WrappingCheckBox, apply_font, empty_state, make_btn, make_elided_label, make_label, sep,
     make_hbox, make_vbox, set_color, make_status_message, make_status_stripe,
-    make_line_edit, make_combo,
+    make_line_edit, make_combo, set_qicon,
 )
 from .text_utils import display_error
 
@@ -47,13 +47,32 @@ def _header(
     close_callback=None,
     downloads_callback=None,
     title_color=None,
+    compact: bool = False,
 ) -> QFrame:
     header = QFrame()
     header.setObjectName("quick_header")
     layout = make_hbox(header)
-    layout.setContentsMargins(D("space_16"), D("space_8"), D("space_8"), D("space_8"))
+    if compact:
+        header.setFixedHeight(D("float_mini_header_height"))
+        header.setProperty("compact_float", True)
+        layout.setContentsMargins(0, 0, 0, 0)
+    else:
+        layout.setContentsMargins(D("space_16"), D("space_8"), D("space_8"), D("space_8"))
     layout.setSpacing(D("space_8"))
-    layout.addWidget(make_label(title, bold=True, color=title_color or T("text0")))
+    title_label = make_label(
+        title,
+        "quick_header_title" if compact else None,
+        bold=True,
+        size=D("float_mini_title_size") if compact else None,
+        color=title_color or T("text0"),
+        word_wrap=not compact,
+    )
+    if compact:
+        title_label.setFixedHeight(D("float_mini_header_height"))
+        title_label.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+        )
+    layout.addWidget(title_label)
     layout.addStretch()
     for text, callback, icon in (
         ("", downloads_callback, "download"),
@@ -68,7 +87,13 @@ def _header(
             callback=lambda _checked=False, cb=callback: cb(),
         )
         button.setToolTip(icon.replace("-", " "))
-        button.setMinimumHeight(D("control_height"))
+        if compact:
+            button.setFixedSize(
+                D("float_mini_icon_button_size"), D("float_mini_icon_button_size"),
+            )
+            set_qicon(button, icon, D("float_mini_icon_size"), T("text_secondary"))
+        else:
+            button.setMinimumHeight(D("control_height"))
         layout.addWidget(button)
     return header
 
@@ -80,32 +105,40 @@ class QuickMainContent(QFrame):
     close_requested = Signal()
     downloads_requested = Signal()
     auto_download_toggled = Signal(bool)
+    layout_changed = Signal()
 
     def __init__(self, parent=None, queue=None):
         super().__init__(parent)
         self.setObjectName("float_win")
+        self.setFixedWidth(D("float_mini_width"))
         self._queue = queue if queue is not None else link_queue
         layout = make_vbox(self)
-        layout.setContentsMargins(D("page_margin"), D("page_margin"), D("page_margin"), D("page_margin"))
+        margin = D("float_mini_margin")
+        layout.setContentsMargins(margin, margin, margin, margin)
         layout.setSpacing(D("space_8"))
         layout.addWidget(_header(
             "DOWNLOADER PRO",
             main_callback=self.main_requested.emit,
             close_callback=self.close_requested.emit,
             downloads_callback=self.downloads_requested.emit,
+            compact=True,
         ))
 
         self._url_edit = make_line_edit()
         self._url_edit.setObjectName("url_bar")
-        self._url_edit.setPlaceholderText("Paste a YouTube, Pinterest, Facebook or Instagram media URL…")
-        self._url_edit.setMinimumHeight(D("control_height"))
+        self._url_edit.setProperty("compact_float", True)
+        self._url_edit.setPlaceholderText("Coller un lien")
+        self._url_edit.setFixedHeight(D("float_mini_control_height"))
+        apply_font(self._url_edit, "body", size=D("float_mini_text_size"))
         self._url_edit.returnPressed.connect(self._submit)
         layout.addWidget(self._url_edit)
 
         self._auto_download_button = QPushButton("Auto-download: OFF")
         self._auto_download_button.setObjectName("auto_download_button")
+        self._auto_download_button.setProperty("compact_float", True)
         self._auto_download_button.setCheckable(True)
-        self._auto_download_button.setFixedHeight(D("control_height"))
+        self._auto_download_button.setFixedHeight(D("float_mini_control_height"))
+        apply_font(self._auto_download_button, "body", size=D("float_mini_text_size"))
         self._auto_download_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self._auto_download_button.setToolTip(
             "Automatically download a supported single-media URL when it is copied. "
@@ -117,13 +150,24 @@ class QuickMainContent(QFrame):
 
         self._status = make_status_message(color=T("text2"))
         self._status.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        # An empty status must not reserve a row and create empty space.
+        self._status.hide()
         layout.addWidget(self._status)
         self._status_timer = QTimer(self)
         self._status_timer.setSingleShot(True)
-        self._status_timer.timeout.connect(lambda: self._status.setText(""))
+        self._status_timer.timeout.connect(
+            lambda: self._set_status("", T("text2"))
+        )
 
-        row = FlowLayout()
-        row.setSpacing(D("space_8"))
+        # Three equal columns keep the counters on one row at 300 px.  The
+        # border and margins are included in the calculation so the row fits.
+        row = make_hbox(spacing="space_8")
+        counter_width = (
+            D("float_mini_width")
+            - 2 * D("float_mini_margin")
+            - 2 * D("border_width")
+            - 2 * D("space_8")
+        ) // 3
         self._category_buttons: Dict[str, QPushButton] = {}
         for key, label, status in (
             ("available", "Available", "success"),
@@ -131,15 +175,23 @@ class QuickMainContent(QFrame):
             ("failed", "Failed", "error"),
         ):
             button = QPushButton(f"{label}  0")
-            button.setFixedHeight(D("control_height"))
             button.setObjectName("status_tab")
+            button.setProperty("compact_float", True)
             button.setProperty("status", status)
+            button.setFixedSize(
+                counter_width, D("float_mini_counter_height"),
+            )
+            button.setSizePolicy(
+                QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed,
+            )
+            apply_font(button, "body", size=D("float_mini_counter_text_size"))
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.clicked.connect(lambda _, view=key: self.category_requested.emit(view))
             self._category_buttons[key] = button
             row.addWidget(button)
         layout.addLayout(row)
         self.refresh()
+        self.adjustSize()
 
     def _update_auto_download_button(self, enabled: bool):
         enabled = bool(enabled)
@@ -184,9 +236,11 @@ class QuickMainContent(QFrame):
     def _set_status(self, message: str, color: str):
         self._status_timer.stop()
         self._status.setText(message)
+        self._status.setVisible(bool(message))
         set_color(self._status, color)
         if message:
             self._status_timer.start(D("status_message_duration"))
+        self.layout_changed.emit()
 
     def set_url(self, url: str):
         self._url_edit.setText(url)

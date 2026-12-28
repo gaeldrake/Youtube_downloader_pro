@@ -63,6 +63,18 @@ QFrame { background: transparent; border: none; }
     background: transparent;
     border-bottom: 1px solid #262C38;
 }
+/* The mini floating window has its own compact typography.  These rules
+ * survive application-wide theme changes without shrinking other panels. */
+#float_win #quick_header[compact_float="true"] #quick_header_title {
+    font-size: 11px;
+}
+#float_win #url_bar[compact_float="true"],
+#float_win #auto_download_button[compact_float="true"] {
+    font-size: 12px;
+}
+#float_win #status_tab[compact_float="true"] {
+    font-size: 11px;
+}
 #page_title, #logo_title {
     font-size: 18px;
     font-weight: 700;

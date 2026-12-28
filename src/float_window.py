@@ -6,7 +6,7 @@ from PySide6.QtCore import QEvent, QSettings, Qt, QPoint, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QDragEnterEvent, QDropEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QDialog, QFrame,
-    QMainWindow, QMenu, QMessageBox, QProgressBar,
+    QLayout, QMainWindow, QMenu, QMessageBox, QProgressBar,
     QPushButton, QRadioButton, QScrollArea, QSizePolicy, QStackedWidget,
     QSystemTrayIcon, QWidget,
 )
@@ -26,7 +26,7 @@ from .settings_history import build_config, config_for_link, settings
 from .theme import D, load_inter_font
 from .themes import T, build_stylesheet
 from .components import (
-    make_btn, make_label, make_icon, set_qicon,
+    make_btn, make_label, set_qicon,
     refresh_icon, refresh_theme_icons, sep, make_hbox, make_vbox, set_color,
     make_status_message, make_line_edit, make_combo,
 )
@@ -399,6 +399,8 @@ class FloatWindow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAcceptDrops(True)
         self._main_ref       = parent
+        self._window_settings = QSettings("YTDLPro", "YouTube Downloader Pro")
+        self._position_restore_complete = False
         self._drag_pos       = QPoint()
         self._dragging       = False
         self._last_clip      = ""
@@ -441,6 +443,33 @@ class FloatWindow(QWidget):
 
         self._switch_to_mini()
 
+        self._restore_float_position()
+        self._position_restore_complete = True
+
+    @staticmethod
+    def _settings_point(value):
+        """Convert QSettings' point representations to a QPoint."""
+        if isinstance(value, QPoint):
+            return value
+        to_point = getattr(value, "toPoint", None)
+        if callable(to_point):
+            try:
+                return to_point()
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                pass
+        if isinstance(value, (list, tuple)) and len(value) == 2:
+            try:
+                return QPoint(int(value[0]), int(value[1]))
+            except (TypeError, ValueError):
+                pass
+        return None
+
+    def _restore_float_position(self):
+        position = self._settings_point(self._window_settings.value("float/position"))
+        if position is not None:
+            self.move(position)
+            return
+
         primary_screen = QApplication.primaryScreen()
         screen = primary_screen.availableGeometry() if primary_screen is not None else None
         if screen is None:
@@ -448,14 +477,21 @@ class FloatWindow(QWidget):
             return
         center_x = screen.center().x()
         screen_top = screen.top()
-        hint_width = self.sizeHint().width()
         if not isinstance(center_x, int):
             center_x = 0
         if not isinstance(screen_top, int):
             screen_top = 0
-        if not isinstance(hint_width, int):
-            hint_width = D("float_width")
-        self.move(center_x - hint_width // 2, screen_top + D("space_48"))
+        self.move(
+            center_x - D("float_mini_width") // 2,
+            screen_top + D("space_48"),
+        )
+
+    def _save_float_position(self):
+        try:
+            self._window_settings.setValue("float/position", self.pos())
+            self._window_settings.sync()
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            pass
 
     def dragEnterEvent(self, event: QDragEnterEvent):
         if event.mimeData().hasText() or event.mimeData().hasUrls():
@@ -492,9 +528,28 @@ class FloatWindow(QWidget):
             self._content_widget._set_status(f"{active} download(s) in progress", T("info"))
         else:
             self._content_widget._set_status("", T("text2"))
+        self._resize_to_content()
 
     def _resize_to_content(self):
-        """Size to the content without trapping the window at fixed dimensions."""
+        """Size the mini window to its content, or adapt the detailed panels."""
+        if self._mode == "mini":
+            # The mini panel has no overflow to scroll.  Fixed width and an
+            # unconstrained height let adjustSize() remove the old blank area.
+            self.setFixedWidth(D("float_mini_width"))
+            self.setMinimumHeight(0)
+            self.setMaximumHeight(16777215)
+            self._root_layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+            if self._content_widget is not None and self._content_widget.layout() is not None:
+                self._content_widget.layout().setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+                self._content_widget.layout().activate()
+            self._root_layout.activate()
+            self.adjustSize()
+            # adjustSize() can adopt the layout's current minimum height on
+            # some Qt versions.  Keep only the width fixed; height remains
+            # content-driven and can grow or shrink with the status message.
+            self.setMinimumHeight(0)
+            return
+
         self.adjustSize()
         content = self._content_widget
         hint = content.sizeHint() if content is not None else self.sizeHint()
@@ -549,17 +604,25 @@ class FloatWindow(QWidget):
         self._content_scroll = None
         self._content_widget = new_widget
 
-        # Options can be taller than a small screen.  Keep the panel itself
-        # resizable and let this scroll area handle overflow instead of
-        # clipping controls or forcing a fixed-size native window.
-        scroll = QScrollArea()
-        scroll.setObjectName("float_content_scroll")
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setWidget(new_widget)
-        self._content_scroll = scroll
-        self._root_layout.addWidget(scroll)
+        if self._mode == "mini":
+            # The compact mini panel fits its content directly; a scroll area
+            # here would impose an unnecessary viewport and vertical stretch.
+            self._root_layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+            if new_widget.layout() is not None:
+                new_widget.layout().setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+            self._root_layout.addWidget(new_widget)
+        else:
+            # Detailed panels can be taller than a small screen.  Keep their
+            # scrolling behavior without changing the mini-window layout.
+            self._root_layout.setSizeConstraint(QLayout.SizeConstraint.SetDefaultConstraint)
+            scroll = QScrollArea()
+            scroll.setObjectName("float_content_scroll")
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            scroll.setWidget(new_widget)
+            self._content_scroll = scroll
+            self._root_layout.addWidget(scroll)
         headers = new_widget.findChildren(QFrame)
         if not isinstance(headers, (list, tuple)):
             headers = []
@@ -591,6 +654,7 @@ class FloatWindow(QWidget):
         panel.main_requested.connect(self._show_main_app)
         panel.close_requested.connect(self.hide)
         panel.downloads_requested.connect(self._switch_to_downloads)
+        panel.layout_changed.connect(self._resize_to_content)
         self._replace_content(panel)
 
     def _switch_to_downloads(self):
@@ -1060,11 +1124,16 @@ class FloatWindow(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        if self._mode == "mini":
+            # Some Qt versions adopt the layout minimum during the first show.
+            # Keep the mini window height content-driven after that transition.
+            self.setMinimumHeight(0)
         timer = getattr(self, "_clipboard_timer", None)
         if timer is not None and not timer.isActive():
             timer.start(D("clipboard_poll_interval"))
 
     def closeEvent(self, event):
+        self._save_float_position()
         if self._toast_window is not None:
             self._dismiss_toast(self._toast_window)
         if hasattr(self, "_clipboard_timer"):
@@ -1118,6 +1187,7 @@ class FloatWindow(QWidget):
                 return True
             if event.type() == QEvent.Type.MouseButtonRelease:
                 self._dragging = False
+                self._save_float_position()
         return False
 
     def mousePressEvent(self, event):
@@ -1133,7 +1203,18 @@ class FloatWindow(QWidget):
 
     def mouseReleaseEvent(self, event):
         self._dragging = False
+        self._save_float_position()
         event.accept()
+
+    def moveEvent(self, event):
+        try:
+            super().moveEvent(event)
+        except AttributeError:
+            pass
+        # Save programmatic moves immediately; during a drag, the release
+        # handler saves once instead of writing QSettings for every pixel.
+        if getattr(self, "_position_restore_complete", False) and not self._dragging:
+            self._save_float_position()
 
 # ═══════════════════════════════════════════════════════════════════════════════
 #  MAIN WINDOW
@@ -1354,14 +1435,6 @@ class MainWindow(QMainWindow):
         sb_layout.setContentsMargins(D("space_8"), D("space_8"), D("space_8"), D("space_8"))
         sb_layout.setSpacing(D("space_8"))
 
-        logo_frame = QFrame()
-        logo_frame.setToolTip("YouTube Downloader Pro")
-        ll = make_vbox(logo_frame, margins=0, spacing=0)
-        logo_icon = make_icon("download", D("icon_medium"))
-        logo_icon.setToolTip("YouTube Downloader Pro")
-        ll.addWidget(logo_icon)
-        sb_layout.addWidget(logo_frame)
-
         nav_items = [
             ("start",    "plus", "Download", "Ctrl+1"),
             ("pending",  "list", "Pending",  "Ctrl+2"),
@@ -1520,7 +1593,9 @@ class MainWindow(QMainWindow):
     def _navigate(self, page_id: str):
         page = self._pages[page_id]
         self._stack.setCurrentWidget(page)
-        if page_id == "history":
+        if page_id == "start":
+            page.refresh()
+        elif page_id == "history":
             page.refresh()
         elif page_id == "pending":
             page.refresh()
