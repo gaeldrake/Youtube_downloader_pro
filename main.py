@@ -8,7 +8,7 @@ also work on machines where the graphical dependencies are not installed.
 
 import subprocess
 import sys
-
+import os, ctypes
 
 def _ensure_pyside6():
     try:
@@ -70,6 +70,9 @@ def _run_gui() -> int:
     from src.theme import D, load_inter_font, load_stylesheet
 
     app = QApplication.instance() or QApplication(sys.argv)
+    from PySide6.QtGui import QIcon
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("CodeurX.YouTubeDownloader")
+    app.setWindowIcon(QIcon(os.path.join(os.path.dirname(os.path.abspath(__file__)), "icon.ico")))
     font_family = load_inter_font()
     font = app.font()
     font.setFamily(font_family)
@@ -108,7 +111,10 @@ def _run_gui() -> int:
         return 0
 
     win = MainWindow()
-    win.show()
+    if os.environ.get("APP_MINIMIZED") == "1":
+        win.showMinimized()
+    else:
+        win.show()
     try:
         return app.exec()
     finally:
