@@ -1,8 +1,9 @@
+import re
 import uuid
 from pathlib import Path
 from typing import List, Optional
 
-from PySide6.QtCore import QEvent, QSettings, Qt, QPoint, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QSettings, Qt, QPoint, QRect, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QColor, QDesktopServices, QDragEnterEvent, QDropEvent, QKeySequence,
     QPalette, QShortcut,
@@ -407,7 +408,17 @@ class FloatWindow(QWidget):
         self.setAcceptDrops(True)
         self._main_ref       = parent
         self._window_settings = QSettings("YTDLPro", "YouTube Downloader Pro")
+        app = QApplication.instance()
+        if app is not None:
+            for signal_name in ("screenAdded", "screenRemoved"):
+                signal = getattr(app, signal_name, None)
+                if signal is not None:
+                    try:
+                        signal.connect(self._on_screens_changed)
+                    except (AttributeError, RuntimeError, TypeError):
+                        pass
         self._position_restore_complete = False
+        self._float_position_shown = False
         self._drag_pos       = QPoint()
         self._dragging       = False
         self._last_clip      = ""
@@ -455,47 +466,178 @@ class FloatWindow(QWidget):
 
     @staticmethod
     def _settings_point(value):
-        """Convert QSettings' point representations to a QPoint."""
+        """Convert the point representations used by QSettings to a QPoint.
+
+        QSettings can return a QPoint, a list, a dictionary, or a string,
+        depending on the platform and on how the value was written by an
+        older version.  Accept all of them instead of silently losing the
+        saved position.
+        """
         if isinstance(value, QPoint):
-            return value
+            return QPoint(value)
         to_point = getattr(value, "toPoint", None)
         if callable(to_point):
             try:
-                return to_point()
+                point = to_point()
+                if point is not value:
+                    return FloatWindow._settings_point(point)
             except (AttributeError, RuntimeError, TypeError, ValueError):
                 pass
+        if isinstance(value, dict):
+            x = value.get("x", value.get("0"))
+            y = value.get("y", value.get("1"))
+            if x is not None and y is not None:
+                return FloatWindow._settings_point([x, y])
         if isinstance(value, (list, tuple)) and len(value) == 2:
             try:
                 return QPoint(int(value[0]), int(value[1]))
             except (TypeError, ValueError):
                 pass
+        if isinstance(value, str):
+            # Handles "20, 30", "(20, 30)", "QPoint(20, 30)" and
+            # QSettings' "@Point(20 30)" representation.
+            coordinates = re.findall(r"[-+]?\d+", value)
+            if len(coordinates) == 2:
+                try:
+                    return QPoint(int(coordinates[0]), int(coordinates[1]))
+                except (TypeError, ValueError):
+                    pass
+        to_string = getattr(value, "toString", None)
+        if callable(to_string):
+            try:
+                text = to_string()
+                if isinstance(text, str) and text != value:
+                    return FloatWindow._settings_point(text)
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                pass
         return None
+
+    def _float_screen_at(self, position):
+        """Return a screen where the float window is meaningfully visible.
+
+        A one-pixel intersection is not enough: it usually means that the
+        window is still effectively off-screen.  Keep positions shared between
+        monitors, but recover when the window is only a sliver on a screen.
+        """
+        if position is None:
+            return None
+        try:
+            rect = QRect(
+                position.x(), position.y(), max(1, self.width()), max(1, self.height()),
+            )
+            for screen in QApplication.screens():
+                if screen is None:
+                    continue
+                try:
+                    geometry = screen.availableGeometry()
+                except (AttributeError, RuntimeError, TypeError, ValueError):
+                    # Small test doubles and older Qt wrappers may only expose
+                    # geometry().
+                    geometry = screen.geometry()
+                if geometry.contains(rect.center()):
+                    return screen
+                visible = geometry.intersected(rect)
+                if (
+                    visible.width() * 2 >= rect.width()
+                    and visible.height() * 2 >= rect.height()
+                ):
+                    return screen
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            pass
+        return None
+
+    def _default_float_screen(self):
+        """Prefer the screen containing the main window."""
+        if self._main_ref is not None:
+            try:
+                screen = QApplication.screenAt(
+                    self._main_ref.frameGeometry().center()
+                )
+                if screen is not None:
+                    return screen
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                pass
+        try:
+            return QApplication.primaryScreen()
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            return None
+
+    def _float_point_in_screen(self, screen, position):
+        """Return *position* clamped to the usable screen geometry."""
+        available = screen.availableGeometry()
+        width = max(1, self.width())
+        height = max(1, self.height())
+        x = position.x()
+        y = position.y()
+        if width <= available.width():
+            x = max(available.x(), min(x, available.x() + available.width() - width))
+        else:
+            x = available.x()
+        if height <= available.height():
+            y = max(available.y(), min(y, available.y() + available.height() - height))
+        else:
+            y = available.y()
+        return QPoint(x, y)
+
+    def _move_float_to_screen(self, screen):
+        """Place the window inside a screen, including negative coordinates."""
+        if screen is None:
+            return
+        try:
+            available = screen.availableGeometry()
+            width = max(1, self.width())
+            position = QPoint(
+                available.x() + (available.width() - width) // 2,
+                available.y() + D("space_48"),
+            )
+            self.move(self._float_point_in_screen(screen, position))
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            pass
+
+    def _constrain_float_position(self, screen):
+        """Keep an already visible window inside the usable screen area."""
+        if screen is None:
+            return
+        try:
+            position = self._float_point_in_screen(screen, self.pos())
+            if position != self.pos():
+                self.move(position)
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            pass
+
+    def _ensure_float_position(self):
+        """Recover when a saved position belongs to a disconnected screen."""
+        screen = self._float_screen_at(self.pos())
+        if screen is None:
+            self._move_float_to_screen(self._default_float_screen())
+        else:
+            self._constrain_float_position(screen)
+
+    def _on_screens_changed(self, *_args):
+        """Recover a visible window after a monitor is removed or added."""
+        if self.isVisible():
+            # Let Qt finish updating its screen list before checking geometry.
+            QTimer.singleShot(0, self._ensure_float_position)
 
     def _restore_float_position(self):
         position = self._settings_point(self._window_settings.value("float/position"))
         if position is not None:
-            self.move(position)
-            return
-
-        primary_screen = QApplication.primaryScreen()
-        screen = primary_screen.availableGeometry() if primary_screen is not None else None
-        if screen is None:
-            self.move(D("space_48"), D("space_48"))
-            return
-        center_x = screen.center().x()
-        screen_top = screen.top()
-        if not isinstance(center_x, int):
-            center_x = 0
-        if not isinstance(screen_top, int):
-            screen_top = 0
-        self.move(
-            center_x - D("float_mini_width") // 2,
-            screen_top + D("space_48"),
-        )
+            screen = self._float_screen_at(position)
+            if screen is not None:
+                try:
+                    self.move(self._float_point_in_screen(screen, position))
+                except (AttributeError, RuntimeError, TypeError, ValueError):
+                    pass
+                return
+        self._move_float_to_screen(self._default_float_screen())
 
     def _save_float_position(self):
         try:
-            self._window_settings.setValue("float/position", self.pos())
+            # A plain pair is understood by both old and new versions and by
+            # different QSettings backends.
+            self._window_settings.setValue(
+                "float/position", [int(self.x()), int(self.y())],
+            )
             self._window_settings.sync()
         except (AttributeError, RuntimeError, TypeError, ValueError):
             pass
@@ -1133,6 +1275,12 @@ class FloatWindow(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        if not getattr(self, "_float_position_shown", False):
+            # On Windows, a move issued before the native window exists can be
+            # deferred.  Reapply the saved position now that the window exists.
+            self._restore_float_position()
+            self._float_position_shown = True
+        self._ensure_float_position()
         if self._mode == "mini":
             # Some Qt versions adopt the layout minimum during the first show.
             # Keep the mini window height content-driven after that transition.
@@ -1140,6 +1288,11 @@ class FloatWindow(QWidget):
         timer = getattr(self, "_clipboard_timer", None)
         if timer is not None and not timer.isActive():
             timer.start(D("clipboard_poll_interval"))
+
+    def hideEvent(self, event):
+        # Hiding through the tray/toggle must preserve the latest position too.
+        self._save_float_position()
+        super().hideEvent(event)
 
     def closeEvent(self, event):
         self._save_float_position()
@@ -1222,7 +1375,11 @@ class FloatWindow(QWidget):
             pass
         # Save programmatic moves immediately; during a drag, the release
         # handler saves once instead of writing QSettings for every pixel.
-        if getattr(self, "_position_restore_complete", False) and not self._dragging:
+        if (
+            getattr(self, "_position_restore_complete", False)
+            and getattr(self, "_float_position_shown", True)
+            and not self._dragging
+        ):
             self._save_float_position()
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1738,13 +1895,21 @@ class MainWindow(QMainWindow):
         float_win = getattr(self, "_float_win", None)
         if float_win is None:
             return
+        float_win._ensure_float_position()
         float_win.show()
         float_win.raise_()
         float_win.activateWindow()
 
     def _toggle_float(self):
         float_win = getattr(self, "_float_win", None)
-        if float_win is not None and float_win.isVisible():
+        if float_win is None:
+            return
+        # A window can be visible in Qt while its saved position is on a
+        # disconnected screen.  In that case, reveal it instead of hiding it.
+        if (
+            float_win.isVisible()
+            and float_win._float_screen_at(float_win.pos()) is not None
+        ):
             float_win.hide()
         else:
             self._open_float_window()
